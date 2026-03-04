@@ -65,11 +65,16 @@ export function getMaskUrl(idx: number): string {
 
 export async function loadVideo(
   videoPath: string,
-  modelSize: string = "small"
+  modelSize: string = "small",
+  maxLongEdge: number = 1024
 ): Promise<VideoInfo> {
   return apiFetch<VideoInfo>("/load-video", {
     method: "POST",
-    body: JSON.stringify({ video_path: videoPath, model_size: modelSize }),
+    body: JSON.stringify({
+      video_path: videoPath,
+      model_size: modelSize,
+      max_long_edge: maxLongEdge,
+    }),
   });
 }
 

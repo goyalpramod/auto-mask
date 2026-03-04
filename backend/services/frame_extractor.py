@@ -16,10 +16,19 @@ class FrameExtractor:
                 "ffmpeg not found. Install it with: brew install ffmpeg"
             )
 
-    def extract_frames(self, video_path: str, output_dir: str | None = None) -> Path:
+    def extract_frames(
+        self,
+        video_path: str,
+        output_dir: str | None = None,
+        max_long_edge: int = 1024,
+    ) -> Path:
         """
         Extract all frames from a video as sequential JPEG files.
         SAM2 requires frames as numbered JPEG files in a directory.
+
+        Frames are downscaled so the longest edge is at most `max_long_edge`
+        pixels. This is critical for keeping SAM2 memory usage reasonable on
+        MPS / limited-VRAM GPUs.  Set to 0 to disable downscaling.
 
         Returns the output directory path.
         """
@@ -34,14 +43,23 @@ class FrameExtractor:
 
         output_pattern = str(frames_dir / "%05d.jpg")
 
+        vf_filters: list[str] = []
+        if max_long_edge > 0:
+            scale = (
+                f"scale='if(gt(iw,ih),min({max_long_edge},iw),-2)'"
+                f":'if(gt(ih,iw),min({max_long_edge},ih),-2)'"
+            )
+            vf_filters.append(scale)
+
         cmd = [
             "ffmpeg",
             "-i", str(video),
             "-q:v", "2",
             "-start_number", "0",
-            output_pattern,
-            "-y",
         ]
+        if vf_filters:
+            cmd += ["-vf", ",".join(vf_filters)]
+        cmd += [output_pattern, "-y"]
 
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=600

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import VideoLoader from "./components/VideoLoader";
 import FrameCanvas, {
@@ -21,6 +21,14 @@ import {
   type VideoInfo,
   type SegmentEvent,
 } from "./hooks/useBackendApi";
+import {
+  pingResolve,
+  getTimelineInfo,
+  getVideoClips,
+  importMasksToResolve,
+  type TimelineInfo,
+  type ClipInfo,
+} from "./hooks/useResolveApi";
 
 type AppStatus = "idle" | "loading" | "ready" | "segmenting" | "done" | "error";
 
@@ -46,6 +54,13 @@ export default function App() {
   const [modelDownloaded, setModelDownloaded] = useState<boolean | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
 
+  const [resolveConnected, setResolveConnected] = useState(false);
+  const [resolveTimeline, setResolveTimeline] = useState<TimelineInfo | null>(null);
+  const [resolveClips, setResolveClips] = useState<ClipInfo[]>([]);
+  const [lastExportDir, setLastExportDir] = useState<string | null>(null);
+
+  const cancelRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     getModels()
       .then((res) => {
@@ -54,6 +69,47 @@ export default function App() {
       })
       .catch(() => setModelDownloaded(null));
   }, [modelSize]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      const connected = await pingResolve();
+      if (!cancelled) setResolveConnected(connected);
+    };
+    poll();
+    const id = setInterval(poll, 5000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, []);
+
+  const handleRefreshResolve = useCallback(async () => {
+    try {
+      const connected = await pingResolve();
+      setResolveConnected(connected);
+      if (!connected) return;
+      const info = await getTimelineInfo();
+      setResolveTimeline(info);
+      if (info.videoTracks.length > 0) {
+        const clipList = await getVideoClips(1);
+        setResolveClips(clipList.clips);
+      }
+    } catch {
+      setResolveConnected(false);
+    }
+  }, []);
+
+  const handleImportToResolve = useCallback(async () => {
+    if (!lastExportDir) {
+      setError("Export masks first before importing to Resolve");
+      return;
+    }
+    try {
+      const result = await importMasksToResolve(lastExportDir);
+      setError(null);
+      alert(`Imported ${result.imported} masks into Resolve Media Pool > ${result.folder}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [lastExportDir]);
 
   const handleDownloadModel = useCallback(async () => {
     setIsDownloading(true);
@@ -89,7 +145,7 @@ export default function App() {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("No such file") || msg.includes("download")) {
           setModelDownloaded(false);
-          setError("Model not downloaded. Click 'Download Model' in the sidebar first.");
+          setError("Model not downloaded yet. Click \"Download Model\" in the sidebar.");
         } else {
           setError(msg);
         }
@@ -97,6 +153,17 @@ export default function App() {
       }
     },
     [modelSize]
+  );
+
+  const handleLoadClipFromResolve = useCallback(
+    async (clip: ClipInfo) => {
+      if (!clip.filePath) {
+        setError("Selected clip has no source file path");
+        return;
+      }
+      await handleVideoSelected(clip.filePath);
+    },
+    [handleVideoSelected]
   );
 
   const handlePointClick = useCallback(
@@ -133,24 +200,37 @@ export default function App() {
     setStatus("segmenting");
     setProgress(0);
     setError(null);
-    runSegmentation(
+    const cancel = runSegmentation(
       (event: SegmentEvent) => {
         if (event.progress !== undefined) setProgress(event.progress);
         if (event.done) {
           setStatus("done");
           setHasMasks(true);
           setMaskVersion((v) => v + 1);
+          cancelRef.current = null;
         }
         if (event.error) {
           setError(event.error);
           setStatus("error");
+          cancelRef.current = null;
         }
       },
       (errMsg) => {
         setError(errMsg);
         setStatus("error");
+        cancelRef.current = null;
       }
     );
+    cancelRef.current = cancel;
+  }, []);
+
+  const handleCancelSegment = useCallback(() => {
+    if (cancelRef.current) {
+      cancelRef.current();
+      cancelRef.current = null;
+    }
+    setStatus("ready");
+    setProgress(0);
   }, []);
 
   const handleExport = useCallback(async () => {
@@ -159,6 +239,7 @@ export default function App() {
       if (!dir) return;
       const result = await exportMasks(dir);
       setError(null);
+      setLastExportDir(result.output_dir);
       alert(`Exported ${result.frames_exported} mask frames to:\n${result.output_dir}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -187,7 +268,7 @@ export default function App() {
       : null;
 
   return (
-    <div className="h-screen flex flex-col text-neutral-100">
+    <div className="h-screen flex flex-col" style={{ color: "var(--text-primary)" }}>
       <VideoLoader
         onVideoSelected={handleVideoSelected}
         isLoading={status === "loading"}
@@ -196,17 +277,17 @@ export default function App() {
 
       {error && (
         <div
-          className="mx-4 mt-2 px-4 py-2.5 rounded-xl text-sm flex items-center justify-between"
+          className="mx-4 mt-2 px-4 py-2 rounded-[10px] text-[13px] flex items-center justify-between"
           style={{
-            background: "rgba(239, 68, 68, 0.08)",
-            border: "1px solid rgba(239, 68, 68, 0.15)",
-            backdropFilter: "blur(12px)",
+            background: "rgba(255, 69, 58, 0.07)",
+            border: "1px solid rgba(255, 69, 58, 0.12)",
           }}
         >
-          <span className="text-red-300">{error}</span>
+          <span style={{ color: "#ff6961" }}>{error}</span>
           <button
             onClick={() => setError(null)}
-            className="text-red-400/60 hover:text-red-300 ml-4 text-xs"
+            className="ml-4 text-[11px]"
+            style={{ color: "rgba(255,69,58,0.5)" }}
           >
             dismiss
           </button>
@@ -241,6 +322,7 @@ export default function App() {
           frameCount={videoInfo?.frame_count ?? 0}
           onFrameChange={setFrameIdx}
           onSegment={handleSegment}
+          onCancelSegment={handleCancelSegment}
           onExport={handleExport}
           onReset={handleReset}
           onDownloadModel={handleDownloadModel}
@@ -250,20 +332,31 @@ export default function App() {
           hasMasks={hasMasks}
           promptCount={promptCount}
           modelDownloaded={modelDownloaded}
+          resolveConnected={resolveConnected}
+          resolveTimeline={resolveTimeline}
+          resolveClips={resolveClips}
+          onRefreshResolve={handleRefreshResolve}
+          onLoadClipFromResolve={handleLoadClipFromResolve}
+          onImportToResolve={handleImportToResolve}
+          lastExportDir={lastExportDir}
         />
       </div>
 
-      {/* Status bar */}
       <div
-        className="px-5 py-1.5 text-[10px] tracking-wide flex justify-between"
-        style={{ background: "rgba(255,255,255,0.02)", borderTop: "1px solid rgba(255,255,255,0.04)" }}
+        className="px-5 py-[5px] flex justify-between"
+        style={{
+          fontSize: 10,
+          color: "var(--text-tertiary)",
+          background: "rgba(28,28,30,0.5)",
+          borderTop: "1px solid var(--separator)",
+        }}
       >
-        <span className="text-neutral-600">
+        <span>
           {videoInfo
-            ? `${videoInfo.width} x ${videoInfo.height}  ·  ${videoInfo.fps} fps  ·  ${videoInfo.frame_count} frames`
+            ? `${videoInfo.width} × ${videoInfo.height}  ·  ${videoInfo.fps} fps  ·  ${videoInfo.frame_count} frames`
             : "No video loaded"}
         </span>
-        <span className="text-neutral-600 uppercase">{status}</span>
+        <span className="uppercase tracking-wide">{status}</span>
       </div>
     </div>
   );

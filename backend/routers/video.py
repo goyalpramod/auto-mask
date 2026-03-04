@@ -18,6 +18,7 @@ _extractor = FrameExtractor()
 class LoadVideoRequest(BaseModel):
     video_path: str
     model_size: str = "small"
+    max_long_edge: int = 1024
 
 
 class LoadVideoResponse(BaseModel):
@@ -55,7 +56,9 @@ async def load_video(req: LoadVideoRequest):
         engine.predictor = None
 
     try:
-        frames_dir = _extractor.extract_frames(str(video_path))
+        frames_dir = _extractor.extract_frames(
+            str(video_path), max_long_edge=req.max_long_edge,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Frame extraction failed: {e}")
 

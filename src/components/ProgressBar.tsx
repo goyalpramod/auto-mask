@@ -9,18 +9,20 @@ export default function ProgressBar({ progress, label }: ProgressBarProps) {
   return (
     <div className="w-full">
       {label && (
-        <div className="flex justify-between text-xs text-neutral-400 mb-2">
-          <span>{label}</span>
-          <span className="font-mono text-violet-400">{pct}%</span>
+        <div className="flex justify-between text-[12px] mb-2">
+          <span className="text-[var(--text-secondary)]">{label}</span>
+          <span className="text-[var(--accent)] tabular-nums font-medium">{pct}%</span>
         </div>
       )}
-      <div className="h-1.5 rounded-full bg-white/5 overflow-hidden">
+      <div
+        className="h-[3px] rounded-full overflow-hidden"
+        style={{ background: "rgba(255,255,255,0.06)" }}
+      >
         <div
           className="h-full rounded-full transition-all duration-300 ease-out"
           style={{
             width: `${pct}%`,
-            background: "linear-gradient(90deg, #7c3aed, #a78bfa)",
-            boxShadow: "0 0 12px rgba(124, 58, 237, 0.4)",
+            background: "linear-gradient(90deg, var(--tint-blue), var(--accent))",
           }}
         />
       </div>

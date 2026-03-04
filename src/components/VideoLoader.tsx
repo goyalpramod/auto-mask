@@ -23,48 +23,38 @@ export default function VideoLoader({
           },
         ],
       });
-      if (selected) {
-        onVideoSelected(selected as string);
-      }
+      if (selected) onVideoSelected(selected as string);
     } catch {
-      // user cancelled
+      /* user cancelled */
     }
   }, [onVideoSelected]);
 
   return (
-    <div className="glass flex items-center gap-3 px-5 py-3 rounded-none border-t-0 border-x-0">
+    <div
+      className="glass flex items-center gap-4 px-5 py-2.5"
+      style={{ borderTop: "none", borderLeft: "none", borderRight: "none", borderRadius: 0 }}
+    >
       <button
         onClick={handleOpen}
         disabled={isLoading}
-        className="accent-button px-5 py-2 text-sm font-medium rounded-xl text-white"
+        className="btn-accent px-5 py-[7px] text-[13px] flex items-center gap-2"
       >
-        {isLoading ? (
-          <span className="flex items-center gap-2">
-            <Spinner />
-            Loading...
-          </span>
-        ) : (
-          "Open Video"
-        )}
+        {isLoading && <span className="spinner inline-block w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full" />}
+        {isLoading ? "Loading..." : "Open Video"}
       </button>
-      {currentVideo && (
-        <span className="text-sm text-neutral-400 truncate max-w-lg font-mono">
+
+      {currentVideo ? (
+        <span className="text-[13px] text-[var(--text-secondary)] truncate max-w-lg">
           {currentVideo.split("/").pop()}
         </span>
+      ) : (
+        <span className="text-[13px] text-[var(--text-tertiary)]">No file selected</span>
       )}
+
       <div className="flex-1" />
-      <span className="text-[11px] font-medium tracking-widest text-neutral-500 uppercase">
+      <span className="text-[11px] font-medium tracking-[0.08em] text-[var(--text-tertiary)] uppercase">
         Auto-Mask
       </span>
     </div>
-  );
-}
-
-function Spinner() {
-  return (
-    <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-    </svg>
   );
 }

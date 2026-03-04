@@ -39,10 +39,7 @@ export default function FrameCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const [imgSize, setImgSize] = useState({ w: 0, h: 0 });
   const [drawBox, setDrawBox] = useState<{
-    startX: number;
-    startY: number;
-    curX: number;
-    curY: number;
+    startX: number; startY: number; curX: number; curY: number;
   } | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
 
@@ -50,16 +47,11 @@ export default function FrameCanvas({
     (clientX: number, clientY: number) => {
       const container = containerRef.current;
       if (!container || imgSize.w === 0) return null;
-
       const img = container.querySelector("img");
       if (!img) return null;
-
       const rect = img.getBoundingClientRect();
-      const scaleX = imgSize.w / rect.width;
-      const scaleY = imgSize.h / rect.height;
-      const x = (clientX - rect.left) * scaleX;
-      const y = (clientY - rect.top) * scaleY;
-
+      const x = ((clientX - rect.left) / rect.width) * imgSize.w;
+      const y = ((clientY - rect.top) / rect.height) * imgSize.h;
       if (x < 0 || y < 0 || x > imgSize.w || y > imgSize.h) return null;
       return { x: Math.round(x), y: Math.round(y) };
     },
@@ -69,10 +61,10 @@ export default function FrameCanvas({
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
       if (mode !== "box") return;
-      const coords = toImageCoords(e.clientX, e.clientY);
-      if (!coords) return;
+      const c = toImageCoords(e.clientX, e.clientY);
+      if (!c) return;
       setIsDrawing(true);
-      setDrawBox({ startX: coords.x, startY: coords.y, curX: coords.x, curY: coords.y });
+      setDrawBox({ startX: c.x, startY: c.y, curX: c.x, curY: c.y });
     },
     [mode, toImageCoords]
   );
@@ -80,9 +72,9 @@ export default function FrameCanvas({
   const handleMouseMove = useCallback(
     (e: React.MouseEvent) => {
       if (!isDrawing || !drawBox) return;
-      const coords = toImageCoords(e.clientX, e.clientY);
-      if (!coords) return;
-      setDrawBox((prev) => (prev ? { ...prev, curX: coords.x, curY: coords.y } : null));
+      const c = toImageCoords(e.clientX, e.clientY);
+      if (!c) return;
+      setDrawBox((p) => (p ? { ...p, curX: c.x, curY: c.y } : null));
     },
     [isDrawing, drawBox, toImageCoords]
   );
@@ -94,60 +86,49 @@ export default function FrameCanvas({
     const y1 = Math.min(drawBox.startY, drawBox.curY);
     const x2 = Math.max(drawBox.startX, drawBox.curX);
     const y2 = Math.max(drawBox.startY, drawBox.curY);
-    if (Math.abs(x2 - x1) > 5 && Math.abs(y2 - y1) > 5) {
-      onBoxDraw({ x1, y1, x2, y2 });
-    }
+    if (x2 - x1 > 5 && y2 - y1 > 5) onBoxDraw({ x1, y1, x2, y2 });
     setDrawBox(null);
   }, [isDrawing, drawBox, onBoxDraw]);
 
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       if (mode === "box") return;
-      const coords = toImageCoords(e.clientX, e.clientY);
-      if (!coords) return;
-      onPointClick(coords.x, coords.y, mode === "point_positive" ? 1 : 0);
+      const c = toImageCoords(e.clientX, e.clientY);
+      if (!c) return;
+      onPointClick(c.x, c.y, mode === "point_positive" ? 1 : 0);
     },
     [mode, toImageCoords, onPointClick]
   );
 
   const handleImgLoad = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
-    const img = e.currentTarget;
-    setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
+    setImgSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight });
   }, []);
 
-  const getOverlayStyle = useCallback(() => {
+  const getOverlayStyle = useCallback((): React.CSSProperties => {
     const container = containerRef.current;
     if (!container) return {};
     const img = container.querySelector("img");
     if (!img) return {};
-    const rect = img.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    return {
-      left: rect.left - containerRect.left,
-      top: rect.top - containerRect.top,
-      width: rect.width,
-      height: rect.height,
-    };
+    const r = img.getBoundingClientRect();
+    const cr = container.getBoundingClientRect();
+    return { left: r.left - cr.left, top: r.top - cr.top, width: r.width, height: r.height };
   }, []);
 
-  const [overlayStyle, setOverlayStyle] = useState<React.CSSProperties>({});
-
+  const [ov, setOv] = useState<React.CSSProperties>({});
   useEffect(() => {
-    const update = () => setOverlayStyle(getOverlayStyle());
-    update();
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+    const u = () => setOv(getOverlayStyle());
+    u();
+    window.addEventListener("resize", u);
+    return () => window.removeEventListener("resize", u);
   }, [getOverlayStyle, frameUrl, imgSize]);
 
-  const scaleX = (overlayStyle.width as number) / imgSize.w || 1;
-
-  const cursorClass = mode === "box" ? "cursor-crosshair" : "cursor-pointer";
+  const s = (ov.width as number) / imgSize.w || 1;
 
   return (
     <div
       ref={containerRef}
-      className={`relative flex-1 flex items-center justify-center overflow-hidden ${cursorClass}`}
-      style={{ background: "radial-gradient(ellipse at center, #111118 0%, #0a0a0e 100%)" }}
+      className={`relative flex-1 flex items-center justify-center overflow-hidden ${mode === "box" ? "cursor-crosshair" : "cursor-pointer"}`}
+      style={{ background: "var(--bg-deep)" }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
@@ -157,9 +138,9 @@ export default function FrameCanvas({
         <>
           <img
             src={frameUrl}
-            alt="Video frame"
-            className="max-w-full max-h-full object-contain rounded-lg"
-            style={{ boxShadow: "0 8px 40px rgba(0,0,0,0.5)" }}
+            alt="Frame"
+            className="max-w-full max-h-full object-contain"
+            style={{ borderRadius: 6, boxShadow: "0 4px 30px rgba(0,0,0,0.45)" }}
             onLoad={handleImgLoad}
             draggable={false}
           />
@@ -168,89 +149,70 @@ export default function FrameCanvas({
             <img
               src={maskUrl}
               alt="Mask"
-              className="absolute pointer-events-none object-contain rounded-lg"
+              className="absolute pointer-events-none object-contain"
               style={{
-                ...overlayStyle,
+                ...ov,
+                borderRadius: 6,
                 opacity: maskOpacity,
                 mixBlendMode: "screen",
-                filter: "hue-rotate(260deg) saturate(4) brightness(1.8)",
+                filter: "hue-rotate(190deg) saturate(3) brightness(2)",
               }}
               draggable={false}
             />
           )}
 
-          <svg
-            className="absolute pointer-events-none"
-            style={overlayStyle}
-            viewBox={`0 0 ${imgSize.w} ${imgSize.h}`}
-          >
-            {boxes.map((box, i) => (
+          <svg className="absolute pointer-events-none" style={ov} viewBox={`0 0 ${imgSize.w} ${imgSize.h}`}>
+            {boxes.map((b, i) => (
               <rect
-                key={`box-${i}`}
-                x={box.x1}
-                y={box.y1}
-                width={box.x2 - box.x1}
-                height={box.y2 - box.y1}
-                fill="rgba(124, 58, 237, 0.08)"
-                stroke="#a78bfa"
-                strokeWidth={2 / scaleX}
-                strokeDasharray={`${8 / scaleX} ${4 / scaleX}`}
-                rx={4 / scaleX}
+                key={`b${i}`}
+                x={b.x1} y={b.y1}
+                width={b.x2 - b.x1} height={b.y2 - b.y1}
+                fill="rgba(100,210,255,0.06)"
+                stroke="var(--accent)" strokeWidth={1.5 / s}
+                strokeDasharray={`${6 / s} ${3 / s}`}
+                rx={3 / s}
               />
             ))}
-
             {drawBox && (
               <rect
                 x={Math.min(drawBox.startX, drawBox.curX)}
                 y={Math.min(drawBox.startY, drawBox.curY)}
                 width={Math.abs(drawBox.curX - drawBox.startX)}
                 height={Math.abs(drawBox.curY - drawBox.startY)}
-                fill="rgba(124, 58, 237, 0.12)"
-                stroke="#c4b5fd"
-                strokeWidth={2 / scaleX}
-                rx={4 / scaleX}
+                fill="rgba(100,210,255,0.08)" stroke="#8ee4ff"
+                strokeWidth={1.5 / s} rx={3 / s}
               />
             )}
-
             {points.map((pt, i) => (
-              <g key={`pt-${i}`}>
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={10 / scaleX}
-                  fill="none"
-                  stroke={pt.label === 1 ? "#34d399" : "#f87171"}
-                  strokeWidth={1.5 / scaleX}
-                  opacity={0.3}
-                />
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={5 / scaleX}
-                  fill={pt.label === 1 ? "#34d399" : "#f87171"}
-                  stroke="rgba(255,255,255,0.6)"
-                  strokeWidth={1.5 / scaleX}
-                />
+              <g key={`p${i}`}>
+                <circle cx={pt.x} cy={pt.y} r={8 / s}
+                  fill="none" stroke={pt.label ? "var(--positive)" : "var(--negative)"}
+                  strokeWidth={1 / s} opacity={0.35} />
+                <circle cx={pt.x} cy={pt.y} r={4 / s}
+                  fill={pt.label ? "var(--positive)" : "var(--negative)"}
+                  stroke="rgba(255,255,255,0.7)" strokeWidth={1.2 / s} />
               </g>
             ))}
           </svg>
         </>
       ) : (
-        <div className="text-center">
+        <div className="text-center px-6">
           <div
-            className="glass-strong rounded-2xl px-12 py-10 mx-auto"
-            style={{ maxWidth: 380 }}
+            className="glass mx-auto px-10 py-9"
+            style={{ borderRadius: 16, maxWidth: 340 }}
           >
-            <div className="w-16 h-16 mx-auto mb-5 rounded-2xl flex items-center justify-center"
-              style={{ background: "linear-gradient(135deg, rgba(124,58,237,0.15), rgba(124,58,237,0.05))", border: "1px solid rgba(124,58,237,0.2)" }}>
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <div
+              className="w-12 h-12 mx-auto mb-4 rounded-xl flex items-center justify-center"
+              style={{ background: "var(--accent-dim)" }}
+            >
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                 <polygon points="23 7 16 12 23 17 23 7" />
                 <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
               </svg>
             </div>
-            <p className="text-lg font-medium text-neutral-300 mb-2">No video loaded</p>
-            <p className="text-sm text-neutral-500 leading-relaxed">
-              Open a video file to begin masking objects with SAM2
+            <p className="text-[15px] font-medium text-[var(--text-primary)] mb-1.5">No video loaded</p>
+            <p className="text-[13px] text-[var(--text-tertiary)] leading-relaxed">
+              Open a video to start masking objects with SAM2
             </p>
           </div>
         </div>

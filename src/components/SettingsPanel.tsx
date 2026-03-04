@@ -1,4 +1,5 @@
 import { type PromptMode } from "./FrameCanvas";
+import type { TimelineInfo, ClipInfo } from "../hooks/useResolveApi";
 
 interface SettingsPanelProps {
   mode: PromptMode;
@@ -11,6 +12,7 @@ interface SettingsPanelProps {
   frameCount: number;
   onFrameChange: (idx: number) => void;
   onSegment: () => void;
+  onCancelSegment: () => void;
   onExport: () => void;
   onReset: () => void;
   onDownloadModel: () => void;
@@ -20,13 +22,20 @@ interface SettingsPanelProps {
   hasMasks: boolean;
   promptCount: number;
   modelDownloaded: boolean | null;
+  resolveConnected: boolean;
+  resolveTimeline: TimelineInfo | null;
+  resolveClips: ClipInfo[];
+  onRefreshResolve: () => void;
+  onLoadClipFromResolve: (clip: ClipInfo) => void;
+  onImportToResolve: () => void;
+  lastExportDir: string | null;
 }
 
-const MODEL_OPTIONS = [
-  { value: "tiny", label: "Tiny", desc: "Fastest" },
-  { value: "small", label: "Small", desc: "Balanced" },
-  { value: "base_plus", label: "Base+", desc: "Quality" },
-  { value: "large", label: "Large", desc: "Best" },
+const MODELS = [
+  { value: "tiny", label: "Tiny", sub: "Fast" },
+  { value: "small", label: "Small", sub: "Balanced" },
+  { value: "base_plus", label: "Base+", sub: "Quality" },
+  { value: "large", label: "Large", sub: "Best" },
 ];
 
 export default function SettingsPanel({
@@ -40,6 +49,7 @@ export default function SettingsPanel({
   frameCount,
   onFrameChange,
   onSegment,
+  onCancelSegment,
   onExport,
   onReset,
   onDownloadModel,
@@ -49,90 +59,137 @@ export default function SettingsPanel({
   hasMasks,
   promptCount,
   modelDownloaded,
+  resolveConnected,
+  resolveTimeline,
+  resolveClips,
+  onRefreshResolve,
+  onLoadClipFromResolve,
+  onImportToResolve,
+  lastExportDir,
 }: SettingsPanelProps) {
   return (
-    <div className="w-72 glass-strong flex flex-col overflow-y-auto rounded-none border-t-0 border-r-0 border-b-0">
-      {/* Model Selection */}
+    <div
+      className="w-[268px] glass-panel flex flex-col overflow-y-auto"
+      style={{ borderTop: "none", borderRight: "none", borderBottom: "none", borderRadius: 0 }}
+    >
+      {/* -- Resolve -- */}
+      <Section title="DaVinci Resolve">
+        <div className="flex items-center gap-2 mb-2">
+          <span
+            className="w-[6px] h-[6px] rounded-full"
+            style={{ background: resolveConnected ? "var(--positive)" : "var(--negative)" }}
+          />
+          <span style={{ fontSize: 11, color: resolveConnected ? "var(--positive)" : "var(--text-tertiary)" }}>
+            {resolveConnected
+              ? resolveTimeline ? `Connected · ${resolveTimeline.name}` : "Connected"
+              : "Not connected"}
+          </span>
+        </div>
+        <button
+          onClick={onRefreshResolve}
+          className="btn-glass w-full px-3 py-[6px] text-[11px] mb-1.5"
+        >
+          {resolveConnected ? "Refresh Clips" : "Connect to Resolve"}
+        </button>
+        {resolveConnected && resolveClips.length > 0 && (
+          <div className="flex flex-col gap-1 mt-1 max-h-[120px] overflow-y-auto">
+            {resolveClips.map((clip) => (
+              <button
+                key={`${clip.index}-${clip.startFrame}`}
+                onClick={() => onLoadClipFromResolve(clip)}
+                disabled={!clip.filePath}
+                className="w-full text-left px-2.5 py-[6px] rounded-[8px] transition-all duration-150"
+                style={{
+                  background: "rgba(255,255,255,0.03)",
+                  border: "1px solid rgba(255,255,255,0.05)",
+                  fontSize: 10.5,
+                }}
+                title={clip.filePath ?? "No file path"}
+              >
+                <div style={{ color: "var(--text-secondary)", fontWeight: 500 }} className="truncate">
+                  {clip.name}
+                </div>
+                <div style={{ color: "var(--text-tertiary)", fontSize: 9.5, marginTop: 1 }}>
+                  {clip.startSeconds.toFixed(1)}s – {clip.endSeconds.toFixed(1)}s
+                  {clip.resolution ? ` · ${clip.resolution}` : ""}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+        {resolveConnected && hasMasks && lastExportDir && (
+          <button
+            onClick={onImportToResolve}
+            className="btn-teal w-full px-3 py-[6px] text-[11px] mt-2"
+          >
+            Import Masks to Resolve
+          </button>
+        )}
+      </Section>
+
+      {/* -- Model -- */}
       <Section title="Model">
-        <div className="grid grid-cols-2 gap-1.5">
-          {MODEL_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => onModelSizeChange(opt.value)}
-              disabled={hasVideo}
-              className={`px-3 py-2 text-xs rounded-xl transition-all duration-200 ${
-                modelSize === opt.value
-                  ? "text-white shadow-lg"
-                  : "glass-button text-neutral-400"
-              }`}
-              style={
-                modelSize === opt.value
-                  ? {
-                      background: "linear-gradient(135deg, rgba(124,58,237,0.4), rgba(124,58,237,0.2))",
-                      border: "1px solid rgba(139,92,246,0.4)",
-                      boxShadow: "0 0 16px rgba(124,58,237,0.15)",
-                    }
-                  : undefined
-              }
-            >
-              <div className="font-medium">{opt.label}</div>
-              <div className="text-[10px] opacity-60 mt-0.5">{opt.desc}</div>
-            </button>
-          ))}
+        <div className="grid grid-cols-2 gap-[6px]">
+          {MODELS.map((m) => {
+            const active = modelSize === m.value;
+            return (
+              <button
+                key={m.value}
+                onClick={() => onModelSizeChange(m.value)}
+                disabled={hasVideo}
+                className="px-3 py-[7px] text-[11px] rounded-[10px] transition-all duration-150"
+                style={active ? {
+                  background: "var(--accent-dim)",
+                  border: "1px solid rgba(100,210,255,0.25)",
+                  color: "var(--accent)",
+                } : {
+                  background: "rgba(255,255,255,0.04)",
+                  border: "1px solid rgba(255,255,255,0.06)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                <div className="font-medium">{m.label}</div>
+                <div style={{ fontSize: 9, opacity: 0.55, marginTop: 1 }}>{m.sub}</div>
+              </button>
+            );
+          })}
         </div>
         {modelDownloaded === false && (
           <button
             onClick={onDownloadModel}
             disabled={isDownloading}
-            className="accent-button w-full mt-3 px-4 py-2 text-xs font-medium rounded-xl text-white"
+            className="btn-accent w-full mt-3 px-4 py-[7px] text-[12px]"
           >
-            {isDownloading ? "Downloading model..." : "Download Model"}
+            {isDownloading ? "Downloading..." : "Download Model"}
           </button>
         )}
         {modelDownloaded === true && (
-          <p className="text-[10px] text-emerald-400/70 mt-2 flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
-            Model ready
-          </p>
+          <div className="flex items-center gap-1.5 mt-2">
+            <span className="w-[5px] h-[5px] rounded-full bg-[var(--positive)]" />
+            <span style={{ fontSize: 10, color: "var(--positive)", opacity: 0.7 }}>Model cached</span>
+          </div>
         )}
       </Section>
 
-      {/* Prompt Tools */}
-      <Section title="Prompt Tool">
-        <div className="flex flex-col gap-1.5">
-          <ToolButton
-            active={mode === "point_positive"}
-            onClick={() => onModeChange("point_positive")}
-            icon={<PlusIcon />}
-            color="#34d399"
-            label="Include Point"
-            shortcut="click to include"
-          />
-          <ToolButton
-            active={mode === "point_negative"}
-            onClick={() => onModeChange("point_negative")}
-            icon={<MinusIcon />}
-            color="#f87171"
-            label="Exclude Point"
-            shortcut="click to exclude"
-          />
-          <ToolButton
-            active={mode === "box"}
-            onClick={() => onModeChange("box")}
-            icon={<BoxIcon />}
-            color="#a78bfa"
-            label="Bounding Box"
-            shortcut="drag to draw"
-          />
+      {/* -- Tools -- */}
+      <Section title="Tool">
+        <div className="flex flex-col gap-[5px]">
+          <Tool active={mode === "point_positive"} onClick={() => onModeChange("point_positive")}
+            icon="+" color="var(--positive)" label="Include" sub="Click to add" />
+          <Tool active={mode === "point_negative"} onClick={() => onModeChange("point_negative")}
+            icon="−" color="var(--negative)" label="Exclude" sub="Click to remove" />
+          <Tool active={mode === "box"} onClick={() => onModeChange("box")}
+            icon="⬚" color="var(--accent)" label="Box" sub="Drag to draw" />
         </div>
         {promptCount > 0 && (
-          <p className="text-[11px] text-neutral-500 mt-3">
-            <span className="text-violet-400 font-medium">{promptCount}</span> prompt{promptCount !== 1 ? "s" : ""} added
-          </p>
+          <div className="mt-2.5" style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
+            <span style={{ color: "var(--accent)" }}>{promptCount}</span>
+            {" "}prompt{promptCount !== 1 && "s"}
+          </div>
         )}
       </Section>
 
-      {/* Frame Navigation */}
+      {/* -- Frame -- */}
       {hasVideo && (
         <Section title="Frame">
           <input
@@ -142,16 +199,16 @@ export default function SettingsPanel({
             value={frameIdx}
             onChange={(e) => onFrameChange(parseInt(e.target.value))}
           />
-          <div className="flex justify-between text-[10px] text-neutral-500 mt-1.5">
+          <div className="flex justify-between" style={{ fontSize: 10, color: "var(--text-tertiary)", marginTop: 2 }}>
             <span>0</span>
-            <span className="text-neutral-400 font-mono">{frameIdx}</span>
+            <span style={{ color: "var(--text-secondary)", fontVariantNumeric: "tabular-nums" }}>{frameIdx}</span>
             <span>{frameCount - 1}</span>
           </div>
         </Section>
       )}
 
-      {/* Mask Overlay */}
-      <Section title="Mask Overlay">
+      {/* -- Overlay -- */}
+      <Section title="Mask Opacity">
         <input
           type="range"
           min={0}
@@ -160,117 +217,92 @@ export default function SettingsPanel({
           value={maskOpacity}
           onChange={(e) => onMaskOpacityChange(parseFloat(e.target.value))}
         />
-        <p className="text-[10px] text-neutral-500 text-center mt-1.5 font-mono">
+        <div className="text-center" style={{ fontSize: 10, color: "var(--text-tertiary)", marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
           {Math.round(maskOpacity * 100)}%
-        </p>
+        </div>
       </Section>
 
-      {/* Spacer */}
       <div className="flex-1" />
 
-      {/* Actions */}
-      <div className="p-4 space-y-2">
-        <div className="glow-line mb-4" />
-        <button
-          onClick={onSegment}
-          disabled={!hasVideo || isSegmenting || promptCount === 0}
-          className="accent-button w-full px-4 py-2.5 text-sm font-medium rounded-xl text-white"
-        >
-          {isSegmenting ? "Segmenting..." : "Run Segmentation"}
-        </button>
+      {/* -- Actions -- */}
+      <div className="p-4 flex flex-col gap-[7px]">
+        <div className="divider mb-2" />
+
+        {isSegmenting ? (
+          <button onClick={onCancelSegment} className="btn-danger w-full px-4 py-[9px] text-[13px]">
+            Cancel Segmentation
+          </button>
+        ) : (
+          <button
+            onClick={onSegment}
+            disabled={!hasVideo || promptCount === 0}
+            className="btn-accent w-full px-4 py-[9px] text-[13px]"
+          >
+            Run Segmentation
+          </button>
+        )}
+
         <button
           onClick={onExport}
           disabled={!hasMasks || isSegmenting}
-          className="success-button w-full px-4 py-2.5 text-sm font-medium rounded-xl text-white"
+          className="btn-teal w-full px-4 py-[9px] text-[13px]"
         >
           Export Masks
         </button>
+
         <button
           onClick={onReset}
           disabled={!hasVideo || isSegmenting}
-          className="glass-button w-full px-4 py-2 text-xs font-medium rounded-xl text-neutral-400"
+          className="btn-glass w-full px-4 py-[7px] text-[12px]"
         >
-          Reset Prompts
+          Reset
         </button>
       </div>
     </div>
   );
 }
 
+/* ---- Sub-components ---- */
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="p-4" style={{ borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
-      <h3 className="text-[10px] font-semibold text-neutral-500 uppercase tracking-[0.15em] mb-3">
+    <div className="px-4 py-3.5" style={{ borderBottom: "1px solid var(--separator)" }}>
+      <div style={{ fontSize: 10, fontWeight: 600, color: "var(--text-tertiary)", letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 8 }}>
         {title}
-      </h3>
+      </div>
       {children}
     </div>
   );
 }
 
-function ToolButton({
-  active,
-  onClick,
-  icon,
-  color,
-  label,
-  shortcut,
-}: {
-  active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  color: string;
-  label: string;
-  shortcut: string;
+function Tool({ active, onClick, icon, color, label, sub }: {
+  active: boolean; onClick: () => void; icon: string; color: string; label: string; sub: string;
 }) {
   return (
     <button
       onClick={onClick}
-      className={`w-full flex items-center gap-3 px-3 py-2.5 text-left rounded-xl transition-all duration-200 ${
-        active ? "text-white" : "glass-button text-neutral-400"
-      }`}
-      style={
-        active
-          ? {
-              background: `linear-gradient(135deg, ${color}18, ${color}08)`,
-              border: `1px solid ${color}40`,
-              boxShadow: `0 0 16px ${color}15`,
-            }
-          : undefined
-      }
+      className="w-full flex items-center gap-2.5 px-3 py-[8px] rounded-[10px] text-left transition-all duration-150"
+      style={active ? {
+        background: `color-mix(in srgb, ${color} 10%, transparent)`,
+        border: `1px solid color-mix(in srgb, ${color} 22%, transparent)`,
+      } : {
+        background: "rgba(255,255,255,0.03)",
+        border: "1px solid rgba(255,255,255,0.05)",
+      }}
     >
-      <span style={{ color: active ? color : "currentColor" }}>{icon}</span>
+      <span
+        className="w-6 h-6 flex items-center justify-center rounded-md text-sm font-medium"
+        style={{
+          background: active ? `color-mix(in srgb, ${color} 18%, transparent)` : "rgba(255,255,255,0.04)",
+          color: active ? color : "var(--text-tertiary)",
+        }}
+      >
+        {icon}
+      </span>
       <div>
-        <div className="text-xs font-medium">{label}</div>
-        <div className="text-[10px] opacity-50">{shortcut}</div>
+        <div style={{ fontSize: 12, fontWeight: 500, color: active ? color : "var(--text-secondary)" }}>{label}</div>
+        <div style={{ fontSize: 9.5, color: "var(--text-tertiary)" }}>{sub}</div>
       </div>
     </button>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <circle cx="8" cy="8" r="6" />
-      <line x1="8" y1="5.5" x2="8" y2="10.5" />
-      <line x1="5.5" y1="8" x2="10.5" y2="8" />
-    </svg>
-  );
-}
-
-function MinusIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-      <circle cx="8" cy="8" r="6" />
-      <line x1="5.5" y1="8" x2="10.5" y2="8" />
-    </svg>
-  );
-}
-
-function BoxIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="2" y="2" width="12" height="12" rx="2" strokeDasharray="3 2" />
-    </svg>
   );
 }

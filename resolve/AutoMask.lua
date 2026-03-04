@@ -1,313 +1,517 @@
 --[[
-  AutoMask - DaVinci Resolve Integration Script
-  
-  Place this file in:
-    macOS: ~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility/
-  
-  Access via: Workspace > Scripts > AutoMask
-  
-  Requires the Auto-Mask Python backend running on port 42069.
+  AutoMask – DaVinci Resolve Integration (Server Mode)
+
+  This script runs as an HTTP server inside Resolve's embedded LuaJIT.
+  The Auto-Mask Tauri app sends JSON-RPC requests to control Resolve:
+    - query timeline/clips
+    - render clips for processing
+    - import mask sequences back
+
+  Port: 56070  (Tauri app talks to this; Python backend stays on 42069)
+
+  Install:
+    macOS:  ~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility/
+    Copy resolve/modules/ alongside this script (or use install.sh).
+
+  Access via:  Workspace > Scripts > AutoMask
 ]]
 
-local BACKEND_URL = "http://127.0.0.1:42069/api"
+---@diagnostic disable: undefined-global
+local ffi = ffi
+local resolve = Resolve()
+
+local PORT = 56070
+
+local socket = nil
+local json = nil
+
+local projectManager = resolve:GetProjectManager()
 
 ------------------------------------------------------------------------
--- HTTP helper using curl (available on macOS)
+-- OS detection & module paths
 ------------------------------------------------------------------------
 
-local function http_get(path)
-    local cmd = string.format('curl -s "%s%s"', BACKEND_URL, path)
-    local handle = io.popen(cmd)
-    local result = handle:read("*a")
-    handle:close()
-    return result
+local os_name = ffi.os
+print("[AutoMask] OS: " .. os_name)
+
+if os_name ~= "Windows" then
+    ffi.cdef[[
+        int system(const char *command);
+        struct timespec { long tv_sec; long tv_nsec; };
+        int nanosleep(const struct timespec *req, struct timespec *rem);
+    ]]
 end
 
-local function http_post(path, json_body)
-    local cmd = string.format(
-        'curl -s -X POST -H "Content-Type: application/json" -d \'%s\' "%s%s"',
-        json_body, BACKEND_URL, path
-    )
-    local handle = io.popen(cmd)
-    local result = handle:read("*a")
-    handle:close()
-    return result
-end
-
-------------------------------------------------------------------------
--- Simple JSON value extraction (avoids dependency on external libs)
-------------------------------------------------------------------------
-
-local function json_value(json_str, key)
-    local pattern = '"' .. key .. '"%s*:%s*"?([^",}]+)"?'
-    return json_str:match(pattern)
-end
-
-------------------------------------------------------------------------
--- Resolve API helpers
-------------------------------------------------------------------------
-
-local function get_resolve()
-    local resolve = app:GetResolve() or Resolve()
-    if not resolve then
-        error("Could not connect to DaVinci Resolve")
+local function sleep(n)
+    if ffi.os == "Windows" then
+        ffi.C.Sleep(n * 1000)
+    else
+        local ts = ffi.new("struct timespec")
+        ts.tv_sec = math.floor(n)
+        ts.tv_nsec = (n - math.floor(n)) * 1e9
+        ffi.C.nanosleep(ts, nil)
     end
-    return resolve
 end
 
-local function get_current_timeline(resolve)
-    local pm = resolve:GetProjectManager()
-    local project = pm:GetCurrentProject()
+local function join_path(dir, filename)
+    local sep = package.config:sub(1, 1)
+    if dir:sub(-1) == sep then
+        return dir .. filename
+    end
+    return dir .. sep .. filename
+end
+
+------------------------------------------------------------------------
+-- Resolve helpers
+------------------------------------------------------------------------
+
+local function get_project()
+    return projectManager:GetCurrentProject()
+end
+
+local function get_timeline()
+    local project = get_project()
+    if not project then return nil, "No project open" end
+    local timeline = project:GetCurrentTimeline()
+    if not timeline then return nil, "No timeline open" end
+    return timeline
+end
+
+------------------------------------------------------------------------
+-- RPC: Ping
+------------------------------------------------------------------------
+
+local function handle_ping()
+    return { message = "pong" }
+end
+
+------------------------------------------------------------------------
+-- RPC: GetTimelineInfo
+------------------------------------------------------------------------
+
+local function handle_get_timeline_info()
+    local project = get_project()
     if not project then
-        error("No project open")
+        return { error = true, message = "No project open" }
     end
+
     local timeline = project:GetCurrentTimeline()
     if not timeline then
-        error("No timeline open")
+        return { name = "No timeline", videoTracks = {}, audioTracks = {} }
     end
-    return project, timeline
-end
 
-local function get_selected_clip_path(timeline)
-    local items = timeline:GetCurrentVideoItem()
-    if items then
-        local mp_item = items:GetMediaPoolItem()
-        if mp_item then
-            local props = mp_item:GetClipProperty()
-            if props and props["File Path"] then
-                return props["File Path"]
-            end
-        end
+    local videoTracks = {}
+    local videoTrackCount = timeline:GetTrackCount("video")
+    for i = 1, videoTrackCount do
+        table.insert(videoTracks, {
+            index = i,
+            name = timeline:GetTrackName("video", i),
+        })
     end
-    return nil
-end
 
-------------------------------------------------------------------------
--- Export current timeline as video for processing
-------------------------------------------------------------------------
+    local audioTracks = {}
+    local audioTrackCount = timeline:GetTrackCount("audio")
+    for i = 1, audioTrackCount do
+        table.insert(audioTracks, {
+            index = i,
+            name = timeline:GetTrackName("audio", i),
+        })
+    end
 
-local function render_timeline_clip(resolve, project, timeline)
-    project:SetCurrentRenderFormatAndCodec("mp4", "H264")
-    
-    local tmp_dir = os.getenv("TMPDIR") or "/tmp"
-    local out_path = tmp_dir .. "automask_resolve_export.mp4"
-    
-    local render_settings = {
-        TargetDir = tmp_dir,
-        CustomName = "automask_resolve_export",
-        UniqueFilenameStyle = 0,
+    local frameRate = tonumber(timeline:GetSetting("timelineFrameRate")) or 24
+
+    return {
+        name = timeline:GetName(),
+        frameRate = frameRate,
+        startFrame = timeline:GetStartFrame(),
+        videoTracks = videoTracks,
+        audioTracks = audioTracks,
     }
-    project:SetRenderSettings(render_settings)
-    project:AddRenderJob()
-    project:StartRendering()
-    
-    while project:IsRenderingInProgress() do
-        os.execute("sleep 1")
-    end
-    
-    return out_path
 end
 
 ------------------------------------------------------------------------
--- Import mask sequence into Media Pool
+-- RPC: GetVideoClips – list clips on a video track
 ------------------------------------------------------------------------
 
-local function import_masks(resolve, project, mask_dir)
-    local mp = project:GetMediaPool()
-    local root = mp:GetRootFolder()
-    
-    local mask_folder = nil
-    local sub_folders = root:GetSubFolderList()
-    for _, folder in ipairs(sub_folders) do
+local function handle_get_video_clips(data)
+    local timeline, err = get_timeline()
+    if not timeline then return { error = true, message = err } end
+
+    local trackIndex = tonumber(data.trackIndex) or 1
+    local items = timeline:GetItemListInTrack("video", trackIndex)
+    if not items then
+        return { clips = {} }
+    end
+
+    local frameRate = tonumber(timeline:GetSetting("timelineFrameRate")) or 24
+    local timelineStart = timeline:GetStartFrame()
+    local clips = {}
+
+    for i, item in ipairs(items) do
+        local clip = {
+            index = i,
+            name = item:GetName() or "Untitled",
+            startFrame = item:GetStart(),
+            endFrame = item:GetEnd(),
+            duration = item:GetDuration(),
+        }
+
+        local mpItem = item:GetMediaPoolItem()
+        if mpItem then
+            local props = mpItem:GetClipProperty()
+            clip.filePath = props and props["File Path"] or nil
+            clip.resolution = props and props["Resolution"] or nil
+            clip.fps = props and props["FPS"] or nil
+        end
+
+        clip.startSeconds = (clip.startFrame - timelineStart) / frameRate
+        clip.endSeconds = (clip.endFrame - timelineStart) / frameRate
+
+        table.insert(clips, clip)
+    end
+
+    return { clips = clips, trackIndex = trackIndex }
+end
+
+------------------------------------------------------------------------
+-- RPC: GetSelectedClip – currently selected / playhead clip
+------------------------------------------------------------------------
+
+local function handle_get_selected_clip()
+    local timeline, err = get_timeline()
+    if not timeline then return { error = true, message = err } end
+
+    local item = timeline:GetCurrentVideoItem()
+    if not item then
+        return { error = true, message = "No clip under playhead" }
+    end
+
+    local frameRate = tonumber(timeline:GetSetting("timelineFrameRate")) or 24
+    local timelineStart = timeline:GetStartFrame()
+
+    local clip = {
+        name = item:GetName() or "Untitled",
+        startFrame = item:GetStart(),
+        endFrame = item:GetEnd(),
+        duration = item:GetDuration(),
+        startSeconds = (item:GetStart() - timelineStart) / frameRate,
+        endSeconds = (item:GetEnd() - timelineStart) / frameRate,
+    }
+
+    local mpItem = item:GetMediaPoolItem()
+    if mpItem then
+        local props = mpItem:GetClipProperty()
+        clip.filePath = props and props["File Path"] or nil
+        clip.resolution = props and props["Resolution"] or nil
+        clip.fps = props and props["FPS"] or nil
+    end
+
+    return clip
+end
+
+------------------------------------------------------------------------
+-- RPC: RenderClip – render a timeline region to a temp file
+------------------------------------------------------------------------
+
+local function handle_render_clip(data)
+    local project = get_project()
+    if not project then return { error = true, message = "No project" } end
+
+    local timeline, terr = get_timeline()
+    if not timeline then return { error = true, message = terr } end
+
+    local markIn = tonumber(data.markIn)
+    local markOut = tonumber(data.markOut)
+    if not markIn or not markOut then
+        return { error = true, message = "markIn and markOut are required" }
+    end
+
+    local tmp_dir = os.getenv("TMPDIR") or "/tmp"
+
+    resolve:OpenPage("deliver")
+
+    local renderSettings = {
+        TargetDir = tmp_dir,
+        CustomName = "automask_clip_export",
+        UniqueFilenameStyle = 0,
+        MarkIn = markIn,
+        MarkOut = markOut,
+    }
+    project:SetCurrentRenderFormatAndCodec("mp4", "H264")
+    project:SetRenderSettings(renderSettings)
+
+    local pid = project:AddRenderJob()
+    project:StartRendering(pid)
+
+    while project:IsRenderingInProgress() do
+        sleep(0.5)
+    end
+
+    resolve:OpenPage("edit")
+
+    local renderJobList = project:GetRenderJobList()
+    local lastJob = renderJobList[#renderJobList]
+    local outPath = join_path(lastJob["TargetDir"], lastJob["OutputFilename"])
+
+    return {
+        filePath = outPath,
+        markIn = markIn,
+        markOut = markOut,
+    }
+end
+
+------------------------------------------------------------------------
+-- RPC: ImportMasks – bring mask PNGs into Media Pool
+------------------------------------------------------------------------
+
+local function handle_import_masks(data)
+    local project = get_project()
+    if not project then return { error = true, message = "No project" } end
+
+    local maskDir = data.maskDir
+    if not maskDir or maskDir == "" then
+        return { error = true, message = "maskDir is required" }
+    end
+
+    local mediaPool = project:GetMediaPool()
+    local rootFolder = mediaPool:GetRootFolder()
+
+    local maskFolder = nil
+    for _, folder in ipairs(rootFolder:GetSubFolderList()) do
         if folder:GetName() == "AutoMask Outputs" then
-            mask_folder = folder
+            maskFolder = folder
             break
         end
     end
-    
-    if not mask_folder then
-        mask_folder = mp:AddSubFolder(root, "AutoMask Outputs")
+
+    if not maskFolder then
+        maskFolder = mediaPool:AddSubFolder(rootFolder, "AutoMask Outputs")
     end
-    
-    mp:SetCurrentFolder(mask_folder)
-    
-    local handle = io.popen('ls "' .. mask_dir .. '"/*.png 2>/dev/null')
+
+    mediaPool:SetCurrentFolder(maskFolder)
+
+    local handle = io.popen('ls "' .. maskDir .. '"/*.png 2>/dev/null | sort')
     local files = {}
     for line in handle:lines() do
         table.insert(files, line)
     end
     handle:close()
-    
-    if #files > 0 then
-        mp:ImportMedia(files)
-        return true
+
+    if #files == 0 then
+        return { error = true, message = "No PNG files found in: " .. maskDir }
     end
-    return false
+
+    local imported = mediaPool:ImportMedia(files)
+
+    return {
+        imported = imported and #files or 0,
+        folder = "AutoMask Outputs",
+        maskDir = maskDir,
+    }
 end
 
 ------------------------------------------------------------------------
--- Main UI
+-- HTTP response builder
+------------------------------------------------------------------------
+
+local function create_response(body)
+    return "HTTP/1.1 200 OK\r\n"
+        .. "Server: AutoMask/1.0\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Access-Control-Allow-Origin: *\r\n"
+        .. "Access-Control-Allow-Methods: POST, OPTIONS\r\n"
+        .. "Access-Control-Allow-Headers: Content-Type\r\n"
+        .. "Content-Length: " .. #body .. "\r\n"
+        .. "Connection: close\r\n"
+        .. "\r\n"
+        .. body
+end
+
+local function safe_json(obj)
+    if json and json.encode then
+        return json.encode(obj)
+    end
+    if obj and obj.message ~= nil then
+        local msg = tostring(obj.message):gsub('"', '\\"')
+        return '{"message":"' .. msg .. '"}'
+    end
+    return "{}"
+end
+
+------------------------------------------------------------------------
+-- Request router
+------------------------------------------------------------------------
+
+local function route_request(data)
+    if not data or not data.func then
+        return { error = true, message = "Missing 'func' field" }
+    end
+
+    local func = data.func
+
+    if func == "Ping" then
+        return handle_ping()
+    elseif func == "GetTimelineInfo" then
+        return handle_get_timeline_info()
+    elseif func == "GetVideoClips" then
+        return handle_get_video_clips(data)
+    elseif func == "GetSelectedClip" then
+        return handle_get_selected_clip()
+    elseif func == "RenderClip" then
+        return handle_render_clip(data)
+    elseif func == "ImportMasks" then
+        return handle_import_masks(data)
+    elseif func == "Exit" then
+        return { message = "Server shutting down" }, true
+    else
+        return { error = true, message = "Unknown function: " .. func }
+    end
+end
+
+------------------------------------------------------------------------
+-- Server loop (modeled on auto-subs' proven pattern)
+------------------------------------------------------------------------
+
+local function start_server()
+    local info = assert(socket.find_first_address("127.0.0.1", PORT))
+    local server = assert(socket.create(info.family, info.socket_type, info.protocol))
+
+    server:set_blocking(false)
+    assert(server:set_option("nodelay", true, "tcp"))
+    assert(server:set_option("reuseaddr", true))
+
+    local ok, bind_err = pcall(function()
+        assert(server:bind(info))
+    end)
+
+    if not ok then
+        -- Try to kill an existing instance
+        pcall(function()
+            local ci = assert(socket.find_first_address("127.0.0.1", PORT))
+            local cl = assert(socket.create(ci.family, ci.socket_type, ci.protocol))
+            assert(cl:set_option("nodelay", true, "tcp"))
+            cl:set_blocking(true)
+            assert(cl:connect(ci))
+            local body = '{"func":"Exit"}'
+            local req = string.format(
+                "POST / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+                PORT, #body, body
+            )
+            assert(cl:send(req))
+            cl:close()
+        end)
+        sleep(0.5)
+        assert(server:bind(info))
+    end
+
+    assert(server:listen())
+    print("[AutoMask] Server listening on port " .. PORT)
+
+    local quit = false
+    while not quit do
+        local client, accept_err = server:accept()
+        if client then
+            local peer, _ = client:get_peer_name()
+            if peer then
+                assert(client:set_blocking(false))
+                local str, recv_err = client:receive()
+                if str then
+                    local request = str
+
+                    -- Accumulate full HTTP request
+                    if client.settimeout then client:settimeout(0.2) end
+                    while true do
+                        local sep_start, sep_end = string.find(request, "\r\n\r\n", 1, true)
+                        if sep_end then
+                            local headers = string.sub(request, 1, sep_start - 1)
+                            local body_start = sep_end + 1
+                            local cl = string.match(headers, "[Cc]ontent%-[Ll]ength:%s*(%d+)")
+                            if cl then
+                                if #request - (body_start - 1) >= tonumber(cl) then break end
+                            else
+                                break
+                            end
+                        end
+                        local chunk = client:receive(4096)
+                        if chunk and #chunk > 0 then
+                            request = request .. chunk
+                        else
+                            break
+                        end
+                    end
+                    if client.settimeout then client:settimeout(0) end
+
+                    -- Handle CORS preflight
+                    if request:sub(1, 7) == "OPTIONS" then
+                        local cors_body = ""
+                        local cors_resp = create_response(cors_body)
+                        client:send(cors_resp)
+                        client:close()
+                        goto continue
+                    end
+
+                    -- Extract JSON body
+                    local _, sep_end = string.find(request, "\r\n\r\n", 1, true)
+                    local content = sep_end and string.sub(request, sep_end + 1) or nil
+
+                    local data, _, jerr = nil, nil, nil
+                    if content and #content > 0 then
+                        local parse_ok, r1, r2, r3 = pcall(json.decode, content, 1, nil)
+                        if parse_ok then data, _, jerr = r1, r2, r3 end
+                    end
+
+                    local body = nil
+                    local success, route_err = pcall(function()
+                        local result, should_quit = route_request(data)
+                        body = json.encode(result)
+                        if should_quit then quit = true end
+                    end)
+
+                    if not success then
+                        body = safe_json({ error = true, message = "Error: " .. tostring(route_err) })
+                    end
+                    if not body then
+                        body = safe_json({ message = "OK" })
+                    end
+
+                    local response = create_response(body)
+                    client:send(response)
+                    client:close()
+                elseif recv_err == "closed" then
+                    client:close()
+                elseif recv_err ~= "timeout" then
+                    client:close()
+                end
+            end
+        end
+        ::continue::
+        sleep(0.1)
+    end
+
+    print("[AutoMask] Shutting down server...")
+    server:close()
+    print("[AutoMask] Server stopped.")
+end
+
+------------------------------------------------------------------------
+-- Module loading & entry point
 ------------------------------------------------------------------------
 
 local function main()
-    local resolve = get_resolve()
-    local ui = fusion:GetUI() or fu:GetUI()
-    local disp = bmd.UIDispatcher(ui)
-    
-    local win = disp:AddWindow({
-        ID = "AutoMaskWin",
-        WindowTitle = "Auto-Mask",
-        Geometry = { 100, 100, 420, 340 },
-        ui:VGroup {
-            ID = "root",
-            ui:Label {
-                ID = "title",
-                Text = "Auto-Mask for DaVinci Resolve",
-                Alignment = { AlignHCenter = true },
-                StyleSheet = "font-size: 16px; font-weight: bold; padding: 8px;",
-            },
-            ui:HGroup {
-                ui:Label { Text = "Backend Status:", MinimumSize = { 120, 0 } },
-                ui:Label { ID = "statusLabel", Text = "Checking..." },
-            },
-            ui:VGap(8),
-            ui:HGroup {
-                ui:Label { Text = "Video Source:" },
-                ui:ComboBox {
-                    ID = "sourceCombo",
-                    Items = { "Current Timeline", "Selected Clip" },
-                },
-            },
-            ui:HGroup {
-                ui:Label { Text = "Model Size:" },
-                ui:ComboBox {
-                    ID = "modelCombo",
-                    Items = { "tiny", "small", "base_plus", "large" },
-                    CurrentIndex = 1,
-                },
-            },
-            ui:HGroup {
-                ui:Label { Text = "Export Dir:" },
-                ui:LineEdit {
-                    ID = "exportDir",
-                    Text = os.getenv("HOME") .. "/Desktop/automask_output",
-                    PlaceholderText = "Path to save mask PNGs",
-                },
-                ui:Button { ID = "browseBtn", Text = "..." },
-            },
-            ui:VGap(8),
-            ui:HGroup {
-                ui:Button {
-                    ID = "sendBtn",
-                    Text = "Send to Auto-Mask App",
-                    MinimumSize = { 0, 36 },
-                },
-                ui:Button {
-                    ID = "importBtn",
-                    Text = "Import Masks",
-                    MinimumSize = { 0, 36 },
-                },
-            },
-            ui:Label {
-                ID = "msgLabel",
-                Text = "",
-                StyleSheet = "color: #aaa; padding: 4px;",
-            },
-        },
-    })
-    
-    -- Check backend status
-    local function check_status()
-        local ok, result = pcall(http_get, "/status")
-        if ok and result and result:find('"ok"') then
-            local device = json_value(result, "device") or "unknown"
-            local model = json_value(result, "model_size") or "unknown"
-            win:Find("statusLabel").Text = "Connected (" .. device .. ", " .. model .. ")"
-        else
-            win:Find("statusLabel").Text = "Not running - start the Auto-Mask app first"
-        end
+    -- Locate modules relative to this script's install location
+    local script_dir = debug.getinfo(1, "S").source:match("@(.*[/\\])")
+    if not script_dir then
+        script_dir = "."
     end
-    
-    check_status()
-    
-    -- Browse button
-    function win.On.browseBtn.Clicked(ev)
-        local dir = fusion:RequestDir()
-        if dir then
-            win:Find("exportDir").Text = dir
-        end
-    end
-    
-    -- Send to Auto-Mask
-    function win.On.sendBtn.Clicked(ev)
-        local msg = win:Find("msgLabel")
-        msg.Text = "Processing..."
-        
-        local project, timeline = get_current_timeline(resolve)
-        local source = win:Find("sourceCombo").CurrentText
-        local video_path = nil
-        
-        if source == "Selected Clip" then
-            video_path = get_selected_clip_path(timeline)
-            if not video_path then
-                msg.Text = "Error: No clip selected or clip has no file path"
-                return
-            end
-        else
-            msg.Text = "Rendering timeline..."
-            local ok, path = pcall(render_timeline_clip, resolve, project, timeline)
-            if ok then
-                video_path = path
-            else
-                msg.Text = "Error rendering timeline: " .. tostring(path)
-                return
-            end
-        end
-        
-        local model = win:Find("modelCombo").CurrentText
-        local json = string.format(
-            '{"video_path": "%s", "model_size": "%s"}',
-            video_path:gsub('"', '\\"'),
-            model
-        )
-        
-        msg.Text = "Loading video in Auto-Mask..."
-        local result = http_post("/load-video", json)
-        
-        if result and result:find('"frame_count"') then
-            local frames = json_value(result, "frame_count") or "?"
-            msg.Text = "Video loaded (" .. frames .. " frames). Open Auto-Mask app to add prompts and segment."
-        else
-            msg.Text = "Error loading video. Check Auto-Mask backend logs."
-        end
-    end
-    
-    -- Import masks
-    function win.On.importBtn.Clicked(ev)
-        local msg = win:Find("msgLabel")
-        local export_dir = win:Find("exportDir").Text
-        
-        if export_dir == "" then
-            msg.Text = "Please specify an export directory"
-            return
-        end
-        
-        local project, _ = get_current_timeline(resolve)
-        local ok = import_masks(resolve, project, export_dir)
-        if ok then
-            msg.Text = "Masks imported into Media Pool > AutoMask Outputs"
-        else
-            msg.Text = "No mask PNGs found in: " .. export_dir
-        end
-    end
-    
-    function win.On.AutoMaskWin.Close(ev)
-        disp:ExitLoop()
-    end
-    
-    win:Show()
-    disp:RunLoop()
-    win:Hide()
+
+    local modules_path = join_path(script_dir, "modules")
+    package.path = package.path .. ";" .. join_path(modules_path, "?.lua")
+
+    socket = require("ljsocket")
+    json = require("dkjson")
+
+    print("[AutoMask] Modules loaded from: " .. modules_path)
+    start_server()
 end
 
 main()

@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 from typing import Generator
 
@@ -6,6 +7,9 @@ import numpy as np
 import torch
 
 logger = logging.getLogger(__name__)
+
+os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 SAM2_MODELS = {
     "tiny": "facebook/sam2.1-hiera-tiny",
@@ -70,6 +74,11 @@ class SAM2Engine:
         self._next_obj_id = 1
         self._prompts: list[dict] = []
 
+    def _autocast_dtype(self) -> torch.dtype:
+        if self.device == "cuda":
+            return torch.bfloat16
+        return torch.float16
+
     def load_model(self):
         """Load the SAM2 video predictor, downloading the checkpoint if needed."""
         if self.predictor is not None:
@@ -82,15 +91,28 @@ class SAM2Engine:
                 f"Choose from: {list(SAM2_MODELS.keys())}"
             )
 
-        logger.info("Loading SAM2 model '%s' on %s...", self.model_size, self.device)
-
         from sam2.build_sam import build_sam2_video_predictor_hf
 
-        self.predictor = build_sam2_video_predictor_hf(
-            model_id,
-            device=self.device,
-        )
-        logger.info("SAM2 model loaded successfully.")
+        for device in (self.device, "cpu"):
+            try:
+                logger.info(
+                    "Loading SAM2 model '%s' on %s (dtype=%s)...",
+                    self.model_size, device, self._autocast_dtype(),
+                )
+                self.predictor = build_sam2_video_predictor_hf(
+                    model_id,
+                    device=torch.device(device),
+                )
+                self.device = device
+                logger.info("SAM2 model loaded successfully on %s.", device)
+                return
+            except Exception:
+                if device == "cpu":
+                    raise
+                logger.warning(
+                    "Failed to load model on %s, falling back to cpu.", device,
+                    exc_info=True,
+                )
 
     def init_video(self, frames_dir: str) -> int:
         """
@@ -105,10 +127,18 @@ class SAM2Engine:
         if self.frame_count == 0:
             raise ValueError(f"No JPEG frames found in {frames_dir}")
 
-        logger.info("Initializing video state with %d frames...", self.frame_count)
-        self.inference_state = self.predictor.init_state(
-            video_path=str(self.frames_dir)
+        offload = self.device != "cuda"
+        logger.info(
+            "Initializing video state with %d frames (offload=%s)...",
+            self.frame_count, offload,
         )
+
+        with torch.autocast(self.device, dtype=self._autocast_dtype()):
+            self.inference_state = self.predictor.init_state(
+                video_path=str(self.frames_dir),
+                offload_video_to_cpu=offload,
+                offload_state_to_cpu=offload,
+            )
         self._next_obj_id = 1
         self._prompts = []
 
@@ -136,13 +166,14 @@ class SAM2Engine:
         pts = np.array(points, dtype=np.float32)
         lbls = np.array(labels, dtype=np.int32)
 
-        _, _, out_masks = self.predictor.add_new_points_or_box(
-            inference_state=self.inference_state,
-            frame_idx=frame_idx,
-            obj_id=obj_id,
-            points=pts,
-            labels=lbls,
-        )
+        with torch.autocast(self.device, dtype=self._autocast_dtype()):
+            _, _, out_masks = self.predictor.add_new_points_or_box(
+                inference_state=self.inference_state,
+                frame_idx=frame_idx,
+                obj_id=obj_id,
+                points=pts,
+                labels=lbls,
+            )
 
         mask = (out_masks[0, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
         self._prompts.append({
@@ -175,12 +206,13 @@ class SAM2Engine:
 
         box_arr = np.array(box, dtype=np.float32)
 
-        _, _, out_masks = self.predictor.add_new_points_or_box(
-            inference_state=self.inference_state,
-            frame_idx=frame_idx,
-            obj_id=obj_id,
-            box=box_arr,
-        )
+        with torch.autocast(self.device, dtype=self._autocast_dtype()):
+            _, _, out_masks = self.predictor.add_new_points_or_box(
+                inference_state=self.inference_state,
+                frame_idx=frame_idx,
+                obj_id=obj_id,
+                box=box_arr,
+            )
 
         mask = (out_masks[0, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
         self._prompts.append({
@@ -202,16 +234,17 @@ class SAM2Engine:
 
         logger.info("Starting propagation across %d frames...", self.frame_count)
 
-        for frame_idx, obj_ids, out_masks in self.predictor.propagate_in_video(
-            self.inference_state
-        ):
-            masks_dict = {}
-            for i, oid in enumerate(obj_ids):
-                mask = (out_masks[i, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
-                masks_dict[int(oid)] = mask
+        with torch.autocast(self.device, dtype=self._autocast_dtype()):
+            for frame_idx, obj_ids, out_masks in self.predictor.propagate_in_video(
+                self.inference_state
+            ):
+                masks_dict = {}
+                for i, oid in enumerate(obj_ids):
+                    mask = (out_masks[i, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
+                    masks_dict[int(oid)] = mask
 
-            progress = (frame_idx + 1) / self.frame_count
-            yield frame_idx, masks_dict, progress
+                progress = (frame_idx + 1) / self.frame_count
+                yield frame_idx, masks_dict, progress
 
         logger.info("Propagation complete.")
 
