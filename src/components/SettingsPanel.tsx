@@ -14,14 +14,19 @@ interface SettingsPanelProps {
   onSegment: () => void;
   onCancelSegment: () => void;
   onExport: () => void;
+  onExportVideo: () => void;
   onReset: () => void;
+  onCleanupTempCache: () => void;
+  onDeleteModelCache: () => void;
   onDownloadModel: () => void;
   isSegmenting: boolean;
   isDownloading: boolean;
+  isCleaningCache: boolean;
   hasVideo: boolean;
   hasMasks: boolean;
   promptCount: number;
   modelDownloaded: boolean | null;
+  modelCachePath: string | null;
   resolveConnected: boolean;
   resolveTimeline: TimelineInfo | null;
   resolveClips: ClipInfo[];
@@ -51,14 +56,19 @@ export default function SettingsPanel({
   onSegment,
   onCancelSegment,
   onExport,
+  onExportVideo,
   onReset,
+  onCleanupTempCache,
+  onDeleteModelCache,
   onDownloadModel,
   isSegmenting,
   isDownloading,
+  isCleaningCache,
   hasVideo,
   hasMasks,
   promptCount,
   modelDownloaded,
+  modelCachePath,
   resolveConnected,
   resolveTimeline,
   resolveClips,
@@ -171,6 +181,26 @@ export default function SettingsPanel({
         )}
       </Section>
 
+      <Section title="Maintenance">
+        <button
+          onClick={onCleanupTempCache}
+          disabled={isCleaningCache}
+          className="btn-glass w-full px-3 py-[6px] text-[11px] mb-1.5"
+        >
+          {isCleaningCache ? "Cleaning..." : "Cleanup Temp Cache"}
+        </button>
+        <button
+          onClick={onDeleteModelCache}
+          disabled={isCleaningCache}
+          className="btn-glass w-full px-3 py-[6px] text-[11px]"
+        >
+          Delete Downloaded Models
+        </button>
+        <div style={{ fontSize: 10, color: "var(--text-tertiary)", marginTop: 8, wordBreak: "break-all" }}>
+          Model cache: {modelCachePath ?? "unknown"}
+        </div>
+      </Section>
+
       {/* -- Tools -- */}
       <Section title="Tool">
         <div className="flex flex-col gap-[5px]">
@@ -248,6 +278,14 @@ export default function SettingsPanel({
           className="btn-teal w-full px-4 py-[9px] text-[13px]"
         >
           Export Masks
+        </button>
+
+        <button
+          onClick={onExportVideo}
+          disabled={!hasMasks || isSegmenting}
+          className="btn-glass w-full px-4 py-[7px] text-[12px]"
+        >
+          Export Mask Video
         </button>
 
         <button

@@ -14,10 +14,13 @@ import {
   addBox,
   runSegmentation,
   exportMasks,
+  exportMaskVideo,
   getFrameUrl,
   getMaskUrl,
   getModels,
   downloadModel,
+  cleanupCache,
+  getCacheInfo,
   type VideoInfo,
   type SegmentEvent,
 } from "./hooks/useBackendApi";
@@ -26,6 +29,7 @@ import {
   getTimelineInfo,
   getVideoClips,
   importMasksToResolve,
+  exitResolveServer,
   type TimelineInfo,
   type ClipInfo,
 } from "./hooks/useResolveApi";
@@ -58,6 +62,8 @@ export default function App() {
   const [resolveTimeline, setResolveTimeline] = useState<TimelineInfo | null>(null);
   const [resolveClips, setResolveClips] = useState<ClipInfo[]>([]);
   const [lastExportDir, setLastExportDir] = useState<string | null>(null);
+  const [hfCacheDir, setHfCacheDir] = useState<string | null>(null);
+  const [isCleaningCache, setIsCleaningCache] = useState(false);
 
   const cancelRef = useRef<(() => void) | null>(null);
 
@@ -71,6 +77,12 @@ export default function App() {
   }, [modelSize]);
 
   useEffect(() => {
+    getCacheInfo()
+      .then((info) => setHfCacheDir(info.hf_cache_dir))
+      .catch(() => setHfCacheDir(null));
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     const poll = async () => {
       const connected = await pingResolve();
@@ -79,6 +91,15 @@ export default function App() {
     poll();
     const id = setInterval(poll, 5000);
     return () => { cancelled = true; clearInterval(id); };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (cancelRef.current) {
+        cancelRef.current();
+      }
+      void exitResolveServer();
+    };
   }, []);
 
   const handleRefreshResolve = useCallback(async () => {
@@ -123,6 +144,45 @@ export default function App() {
       setIsDownloading(false);
     }
   }, [modelSize]);
+
+  const handleCleanupTempCache = useCallback(async () => {
+    setIsCleaningCache(true);
+    setError(null);
+    try {
+      const result = await cleanupCache({
+        clear_temp_frames: true,
+        clear_session: true,
+        clear_model_cache: false,
+      });
+      alert(
+        `Cache cleanup complete.\nRemoved temp frame dirs: ${result.removed_temp_dirs}`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsCleaningCache(false);
+    }
+  }, []);
+
+  const handleDeleteModelCache = useCallback(async () => {
+    setIsCleaningCache(true);
+    setError(null);
+    try {
+      const result = await cleanupCache({
+        clear_temp_frames: false,
+        clear_session: false,
+        clear_model_cache: true,
+      });
+      setModelDownloaded(false);
+      alert(
+        `Model cache cleanup complete.\nDeleted model revisions: ${result.deleted_model_revisions}`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsCleaningCache(false);
+    }
+  }, []);
 
   const handleVideoSelected = useCallback(
     async (path: string) => {
@@ -239,12 +299,30 @@ export default function App() {
       if (!dir) return;
       const result = await exportMasks(dir);
       setError(null);
-      setLastExportDir(result.output_dir);
-      alert(`Exported ${result.frames_exported} mask frames to:\n${result.output_dir}`);
+      if (result.output_dir) {
+        setLastExportDir(result.output_dir);
+      }
+      alert(`Exported ${result.frames_exported} mask frames to:\n${result.output_dir ?? dir}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
+
+  const handleExportVideo = useCallback(async () => {
+    try {
+      const path = await save({
+        title: "Save mask video",
+        defaultPath: "mask.mov",
+      });
+      if (!path) return;
+      const fps = videoInfo?.fps ?? 30;
+      const result = await exportMaskVideo(path, fps);
+      setError(null);
+      alert(`Exported ${result.frames_exported} mask frames to video:\n${result.output_path ?? path}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [videoInfo]);
 
   const handleReset = useCallback(() => {
     setPoints([]);
@@ -324,14 +402,19 @@ export default function App() {
           onSegment={handleSegment}
           onCancelSegment={handleCancelSegment}
           onExport={handleExport}
+          onExportVideo={handleExportVideo}
           onReset={handleReset}
+          onCleanupTempCache={handleCleanupTempCache}
+          onDeleteModelCache={handleDeleteModelCache}
           onDownloadModel={handleDownloadModel}
           isSegmenting={status === "segmenting"}
           isDownloading={isDownloading}
+          isCleaningCache={isCleaningCache}
           hasVideo={videoInfo !== null}
           hasMasks={hasMasks}
           promptCount={promptCount}
           modelDownloaded={modelDownloaded}
+          modelCachePath={hfCacheDir}
           resolveConnected={resolveConnected}
           resolveTimeline={resolveTimeline}
           resolveClips={resolveClips}

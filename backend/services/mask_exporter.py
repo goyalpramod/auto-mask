@@ -1,4 +1,7 @@
 import logging
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -67,6 +70,44 @@ class MaskExporter:
             count += 1
 
         logger.info("Exported %d mask frames to %s", count, output_dir)
+        return count
+
+    def export_video(self, output_path: str, fps: float = 30.0) -> int:
+        """
+        Export stored masks as a single video file.
+        The output is encoded as a MOV with PNG-in-QuickTime codec for
+        lossless grayscale mask quality.
+        Returns the number of frames exported.
+        """
+        if fps <= 0:
+            raise ValueError("fps must be > 0")
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("ffmpeg not found. Install it with: brew install ffmpeg")
+
+        out_path = Path(output_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="automask_masks_") as tmp_dir:
+            count = self.export_all(tmp_dir)
+            if count == 0:
+                raise ValueError("No masks available to export")
+
+            input_pattern = str(Path(tmp_dir) / "%05d.png")
+            cmd = [
+                "ffmpeg",
+                "-framerate", f"{fps:.6g}",
+                "-i", input_pattern,
+                "-c:v", "png",
+                "-y",
+                str(out_path),
+            ]
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=600
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"ffmpeg video export failed: {result.stderr[:500]}")
+
+        logger.info("Exported %d mask frames to video %s", count, output_path)
         return count
 
     def clear(self):

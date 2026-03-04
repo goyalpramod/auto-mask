@@ -1,5 +1,6 @@
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Generator
 
@@ -43,6 +44,61 @@ def check_model_downloaded(model_size: str) -> bool:
         return False
 
 
+def get_model_cache_path(model_size: str) -> str | None:
+    """Return the local cached checkpoint path for a model, if present."""
+    model_id = SAM2_MODELS.get(model_size)
+    if model_id is None:
+        return None
+    try:
+        from sam2.build_sam import HF_MODEL_ID_TO_FILENAMES
+        from huggingface_hub import try_to_load_from_cache
+
+        _, checkpoint_name = HF_MODEL_ID_TO_FILENAMES[model_id]
+        result = try_to_load_from_cache(repo_id=model_id, filename=checkpoint_name)
+        if result is not None and isinstance(result, str):
+            return result
+        return None
+    except Exception:
+        return None
+
+
+def get_hf_cache_dir() -> str | None:
+    """Return Hugging Face hub cache directory used for model checkpoints."""
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+
+        return str(HF_HUB_CACHE)
+    except Exception:
+        return None
+
+
+def clear_sam2_model_cache() -> int:
+    """
+    Delete cached revisions for all known SAM2 model repos from Hugging Face cache.
+    Returns number of deleted revisions.
+    """
+    try:
+        from huggingface_hub import scan_cache_dir
+
+        info = scan_cache_dir()
+        revisions_to_delete: list[str] = []
+        sam2_repo_ids = set(SAM2_MODELS.values())
+        for repo in info.repos:
+            if repo.repo_id in sam2_repo_ids:
+                for rev in repo.revisions:
+                    revisions_to_delete.append(rev.commit_hash)
+
+        if not revisions_to_delete:
+            return 0
+
+        strategy = info.delete_revisions(*revisions_to_delete)
+        strategy.execute()
+        return len(revisions_to_delete)
+    except Exception:
+        logger.exception("Failed to clear SAM2 model cache")
+        return 0
+
+
 def download_model(model_size: str) -> str:
     """Download a model checkpoint. Returns the local path."""
     model_id = SAM2_MODELS.get(model_size)
@@ -73,11 +129,27 @@ class SAM2Engine:
         self.frame_count: int = 0
         self._next_obj_id = 1
         self._prompts: list[dict] = []
+        self.vos_optimized: bool = False
 
     def _autocast_dtype(self) -> torch.dtype:
         if self.device == "cuda":
             return torch.bfloat16
         return torch.float16
+
+    def _cleanup_frames_dir(self):
+        """Delete extracted temp frame directory when it belongs to Auto-Mask."""
+        if self.frames_dir is None:
+            return
+        frames_dir = self.frames_dir
+        if (
+            frames_dir.exists()
+            and frames_dir.is_dir()
+            and frames_dir.name.startswith("automask_frames_")
+        ):
+            try:
+                shutil.rmtree(frames_dir, ignore_errors=True)
+            except Exception:
+                logger.warning("Failed to cleanup frames dir: %s", frames_dir, exc_info=True)
 
     def load_model(self):
         """Load the SAM2 video predictor, downloading the checkpoint if needed."""
@@ -94,25 +166,40 @@ class SAM2Engine:
         from sam2.build_sam import build_sam2_video_predictor_hf
 
         for device in (self.device, "cpu"):
-            try:
-                logger.info(
-                    "Loading SAM2 model '%s' on %s (dtype=%s)...",
-                    self.model_size, device, self._autocast_dtype(),
-                )
-                self.predictor = build_sam2_video_predictor_hf(
-                    model_id,
-                    device=torch.device(device),
-                )
-                self.device = device
-                logger.info("SAM2 model loaded successfully on %s.", device)
-                return
-            except Exception:
-                if device == "cpu":
-                    raise
-                logger.warning(
-                    "Failed to load model on %s, falling back to cpu.", device,
-                    exc_info=True,
-                )
+            for use_vos_optimized in (True, False):
+                try:
+                    logger.info(
+                        "Loading SAM2 model '%s' on %s (dtype=%s, vos_optimized=%s)...",
+                        self.model_size, device, self._autocast_dtype(), use_vos_optimized,
+                    )
+                    self.predictor = build_sam2_video_predictor_hf(
+                        model_id,
+                        device=torch.device(device),
+                        vos_optimized=use_vos_optimized,
+                    )
+                    self.device = device
+                    self.vos_optimized = use_vos_optimized
+                    logger.info(
+                        "SAM2 model loaded successfully on %s (vos_optimized=%s).",
+                        device,
+                        use_vos_optimized,
+                    )
+                    return
+                except Exception:
+                    if use_vos_optimized:
+                        logger.warning(
+                            "Optimized SAM2 init failed on %s; retrying without vos_optimized.",
+                            device,
+                            exc_info=True,
+                        )
+                    elif device != "cpu":
+                        logger.warning(
+                            "SAM2 init failed on %s without optimization; trying cpu.",
+                            device,
+                            exc_info=True,
+                        )
+                    else:
+                        raise
 
     def init_video(self, frames_dir: str) -> int:
         """
@@ -252,6 +339,7 @@ class SAM2Engine:
         """Reset the current video session."""
         if self.predictor is not None and self.inference_state is not None:
             self.predictor.reset_state(self.inference_state)
+        self._cleanup_frames_dir()
         self.inference_state = None
         self.frames_dir = None
         self.frame_count = 0
@@ -263,6 +351,7 @@ class SAM2Engine:
             "model_loaded": self.predictor is not None,
             "model_size": self.model_size,
             "device": self.device,
+            "vos_optimized": self.vos_optimized,
             "video_loaded": self.inference_state is not None,
             "frame_count": self.frame_count,
             "prompts": len(self._prompts),

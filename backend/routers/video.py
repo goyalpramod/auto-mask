@@ -54,6 +54,8 @@ async def load_video(req: LoadVideoRequest):
         engine.reset()
         engine.model_size = req.model_size
         engine.predictor = None
+    else:
+        engine.reset()
 
     try:
         frames_dir = _extractor.extract_frames(

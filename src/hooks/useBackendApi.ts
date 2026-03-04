@@ -25,7 +25,9 @@ export interface SegmentEvent {
 
 export interface ExportResult {
   frames_exported: number;
-  output_dir: string;
+  format: "png_sequence" | "video";
+  output_dir?: string;
+  output_path?: string;
 }
 
 export interface EngineStatus {
@@ -170,7 +172,24 @@ export async function exportMasks(
 ): Promise<ExportResult> {
   return apiFetch<ExportResult>("/export", {
     method: "POST",
-    body: JSON.stringify({ output_dir: outputDir }),
+    body: JSON.stringify({
+      format: "png_sequence",
+      output_dir: outputDir,
+    }),
+  });
+}
+
+export async function exportMaskVideo(
+  outputPath: string,
+  fps: number
+): Promise<ExportResult> {
+  return apiFetch<ExportResult>("/export", {
+    method: "POST",
+    body: JSON.stringify({
+      format: "video",
+      output_path: outputPath,
+      fps,
+    }),
   });
 }
 
@@ -181,6 +200,7 @@ export async function getStatus(): Promise<EngineStatus> {
 export interface ModelInfo {
   model_id: string;
   downloaded: boolean;
+  cache_path?: string | null;
 }
 
 export interface ModelsResponse {
@@ -197,5 +217,39 @@ export async function downloadModel(
   return apiFetch("/download-model", {
     method: "POST",
     body: JSON.stringify({ model_size: modelSize }),
+  });
+}
+
+export interface CacheInfo {
+  hf_cache_dir: string | null;
+  model_paths: Record<string, string | null>;
+  temp_frame_dirs_count: number;
+  active_frames_dir: string | null;
+}
+
+export interface CleanupCacheResult {
+  removed_temp_dirs: number;
+  session_cleared: boolean;
+  deleted_model_revisions: number;
+}
+
+export async function getCacheInfo(): Promise<CacheInfo> {
+  return apiFetch<CacheInfo>("/cache-info");
+}
+
+export async function cleanupCache(
+  options: {
+    clear_temp_frames?: boolean;
+    clear_session?: boolean;
+    clear_model_cache?: boolean;
+  } = {}
+): Promise<CleanupCacheResult> {
+  return apiFetch<CleanupCacheResult>("/cleanup-cache", {
+    method: "POST",
+    body: JSON.stringify({
+      clear_temp_frames: options.clear_temp_frames ?? true,
+      clear_session: options.clear_session ?? true,
+      clear_model_cache: options.clear_model_cache ?? false,
+    }),
   });
 }
