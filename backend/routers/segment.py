@@ -126,3 +126,21 @@ async def run_segmentation():
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+@router.post("/clear-prompts")
+async def clear_prompts():
+    """Clear current interactive prompts while keeping loaded video/model state."""
+    engine = _get_engine()
+    ex = _get_exporter()
+
+    if engine.inference_state is None:
+        raise HTTPException(status_code=400, detail="No video loaded")
+
+    try:
+        engine.clear_prompts()
+        ex.clear()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    return {"status": "ok"}

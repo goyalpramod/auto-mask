@@ -25,6 +25,8 @@ interface SettingsPanelProps {
   hasVideo: boolean;
   hasMasks: boolean;
   promptCount: number;
+  activeObjectId: number | null;
+  onStartNewObject: () => void;
   modelDownloaded: boolean | null;
   modelCachePath: string | null;
   resolveConnected: boolean;
@@ -67,6 +69,8 @@ export default function SettingsPanel({
   hasVideo,
   hasMasks,
   promptCount,
+  activeObjectId,
+  onStartNewObject,
   modelDownloaded,
   modelCachePath,
   resolveConnected,
@@ -146,7 +150,7 @@ export default function SettingsPanel({
               <button
                 key={m.value}
                 onClick={() => onModelSizeChange(m.value)}
-                disabled={hasVideo}
+                disabled={isSegmenting}
                 className="px-3 py-[7px] text-[11px] rounded-[10px] transition-all duration-150"
                 style={active ? {
                   background: "var(--accent-dim)",
@@ -215,8 +219,20 @@ export default function SettingsPanel({
           <div className="mt-2.5" style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
             <span style={{ color: "var(--accent)" }}>{promptCount}</span>
             {" "}prompt{promptCount !== 1 && "s"}
+            {activeObjectId !== null ? (
+              <span>
+                {" "}· active object <span style={{ color: "var(--accent)" }}>#{activeObjectId}</span>
+              </span>
+            ) : null}
           </div>
         )}
+        <button
+          onClick={onStartNewObject}
+          disabled={!hasVideo || isSegmenting}
+          className="btn-glass w-full mt-2 px-3 py-[6px] text-[11px]"
+        >
+          Start New Object
+        </button>
       </Section>
 
       {/* -- Frame -- */}

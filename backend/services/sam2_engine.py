@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 from typing import Generator
 
+import cv2
 import numpy as np
 import torch
 
@@ -136,6 +137,45 @@ class SAM2Engine:
             return torch.bfloat16
         return torch.float16
 
+    def _clean_prompt_mask(self, mask: np.ndarray, seed_points: list[tuple[int, int]]) -> np.ndarray:
+        """Clean prompt-frame artifacts by keeping seed-connected foreground components."""
+        if mask is None or mask.size == 0:
+            return mask
+        binary = (mask > 0).astype(np.uint8)
+        if binary.max() == 0:
+            return mask
+
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
+
+        num_labels, labels = cv2.connectedComponents(binary)
+        if num_labels <= 1:
+            return (binary * 255).astype(np.uint8)
+
+        keep = np.zeros_like(binary)
+        kept_any = False
+        h, w = binary.shape[:2]
+        for x, y in seed_points:
+            xi = int(np.clip(round(x), 0, w - 1))
+            yi = int(np.clip(round(y), 0, h - 1))
+            lid = labels[yi, xi]
+            if lid > 0:
+                keep[labels == lid] = 1
+                kept_any = True
+
+        if not kept_any:
+            # Fallback: keep largest component.
+            max_area = 0
+            max_label = 0
+            for lid in range(1, num_labels):
+                area = int((labels == lid).sum())
+                if area > max_area:
+                    max_area = area
+                    max_label = lid
+            if max_label > 0:
+                keep[labels == max_label] = 1
+        return (keep * 255).astype(np.uint8)
+
     def _cleanup_frames_dir(self):
         """Delete extracted temp frame directory when it belongs to Auto-Mask."""
         if self.frames_dir is None:
@@ -151,7 +191,7 @@ class SAM2Engine:
             except Exception:
                 logger.warning("Failed to cleanup frames dir: %s", frames_dir, exc_info=True)
 
-    def load_model(self):
+    def load_model(self, force_disable_vos: bool = False):
         """Load the SAM2 video predictor, downloading the checkpoint if needed."""
         if self.predictor is not None:
             return
@@ -166,7 +206,15 @@ class SAM2Engine:
         from sam2.build_sam import build_sam2_video_predictor_hf
 
         for device in (self.device, "cpu"):
-            for use_vos_optimized in (True, False):
+            if force_disable_vos:
+                optimization_attempts = (False,)
+            elif device == "cuda":
+                optimization_attempts = (True, False)
+            else:
+                # MPS/CPU: torch.compile VOS path is unstable / unsupported on many setups.
+                optimization_attempts = (False,)
+
+            for use_vos_optimized in optimization_attempts:
                 try:
                     logger.info(
                         "Loading SAM2 model '%s' on %s (dtype=%s, vos_optimized=%s)...",
@@ -220,12 +268,32 @@ class SAM2Engine:
             self.frame_count, offload,
         )
 
-        with torch.autocast(self.device, dtype=self._autocast_dtype()):
-            self.inference_state = self.predictor.init_state(
-                video_path=str(self.frames_dir),
-                offload_video_to_cpu=offload,
-                offload_state_to_cpu=offload,
-            )
+        try:
+            with torch.autocast(self.device, dtype=self._autocast_dtype()):
+                self.inference_state = self.predictor.init_state(
+                    video_path=str(self.frames_dir),
+                    offload_video_to_cpu=offload,
+                    offload_state_to_cpu=offload,
+                )
+        except Exception:
+            # Some backends fail during init_state even if model construction succeeded.
+            # Retry once with optimization disabled.
+            if self.vos_optimized:
+                logger.warning(
+                    "SAM2 init_state failed with vos_optimized=True; retrying with optimization disabled.",
+                    exc_info=True,
+                )
+                self.predictor = None
+                self.load_model(force_disable_vos=True)
+                offload = self.device != "cuda"
+                with torch.autocast(self.device, dtype=self._autocast_dtype()):
+                    self.inference_state = self.predictor.init_state(
+                        video_path=str(self.frames_dir),
+                        offload_video_to_cpu=offload,
+                        offload_state_to_cpu=offload,
+                    )
+            else:
+                raise
         self._next_obj_id = 1
         self._prompts = []
 
@@ -249,20 +317,32 @@ class SAM2Engine:
         if obj_id is None:
             obj_id = self._next_obj_id
             self._next_obj_id += 1
+        else:
+            self._next_obj_id = max(self._next_obj_id, int(obj_id) + 1)
 
         pts = np.array(points, dtype=np.float32)
         lbls = np.array(labels, dtype=np.int32)
 
         with torch.autocast(self.device, dtype=self._autocast_dtype()):
-            _, _, out_masks = self.predictor.add_new_points_or_box(
+            _, out_obj_ids, out_masks = self.predictor.add_new_points_or_box(
                 inference_state=self.inference_state,
                 frame_idx=frame_idx,
                 obj_id=obj_id,
                 points=pts,
                 labels=lbls,
             )
-
-        mask = (out_masks[0, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
+        mask_idx = 0
+        for i, oid in enumerate(out_obj_ids):
+            if int(oid) == int(obj_id):
+                mask_idx = i
+                break
+        mask = (out_masks[mask_idx, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
+        pos_points = [
+            (p[0], p[1])
+            for p, lbl in zip(points, labels)
+            if int(lbl) == 1
+        ]
+        mask = self._clean_prompt_mask(mask, pos_points)
         self._prompts.append({
             "type": "points",
             "frame_idx": frame_idx,
@@ -290,18 +370,31 @@ class SAM2Engine:
         if obj_id is None:
             obj_id = self._next_obj_id
             self._next_obj_id += 1
+        else:
+            self._next_obj_id = max(self._next_obj_id, int(obj_id) + 1)
 
         box_arr = np.array(box, dtype=np.float32)
 
         with torch.autocast(self.device, dtype=self._autocast_dtype()):
-            _, _, out_masks = self.predictor.add_new_points_or_box(
+            _, out_obj_ids, out_masks = self.predictor.add_new_points_or_box(
                 inference_state=self.inference_state,
                 frame_idx=frame_idx,
                 obj_id=obj_id,
                 box=box_arr,
             )
-
-        mask = (out_masks[0, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
+        mask_idx = 0
+        for i, oid in enumerate(out_obj_ids):
+            if int(oid) == int(obj_id):
+                mask_idx = i
+                break
+        mask = (out_masks[mask_idx, 0] > 0.0).cpu().numpy().astype(np.uint8) * 255
+        x1, y1, x2, y2 = box
+        seed_points = [
+            ((x1 + x2) / 2.0, (y1 + y2) / 2.0),
+            (x1, y1),
+            (x2, y2),
+        ]
+        mask = self._clean_prompt_mask(mask, seed_points)
         self._prompts.append({
             "type": "box",
             "frame_idx": frame_idx,
@@ -343,6 +436,13 @@ class SAM2Engine:
         self.inference_state = None
         self.frames_dir = None
         self.frame_count = 0
+        self._next_obj_id = 1
+        self._prompts = []
+
+    def clear_prompts(self):
+        """Clear only prompt state while keeping loaded video/model."""
+        if self.predictor is not None and self.inference_state is not None:
+            self.predictor.reset_state(self.inference_state)
         self._next_obj_id = 1
         self._prompts = []
 

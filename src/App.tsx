@@ -12,6 +12,7 @@ import {
   loadVideo,
   addPoints,
   addBox,
+  clearPrompts,
   runSegmentation,
   exportMasks,
   exportMaskVideo,
@@ -36,6 +37,10 @@ import {
 
 type AppStatus = "idle" | "loading" | "ready" | "segmenting" | "done" | "error";
 
+type PromptEvent =
+  | { type: "point"; frameIdx: number; x: number; y: number; label: 1 | 0; objId: number }
+  | { type: "box"; frameIdx: number; x1: number; y1: number; x2: number; y2: number; objId: number };
+
 export default function App() {
   const [status, setStatus] = useState<AppStatus>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -49,7 +54,9 @@ export default function App() {
 
   const [points, setPoints] = useState<PointPrompt[]>([]);
   const [boxes, setBoxes] = useState<BoxPrompt[]>([]);
+  const [promptEvents, setPromptEvents] = useState<PromptEvent[]>([]);
   const [promptCount, setPromptCount] = useState(0);
+  const [activeObjectId, setActiveObjectId] = useState<number | null>(null);
 
   const [progress, setProgress] = useState(0);
   const [hasMasks, setHasMasks] = useState(false);
@@ -191,7 +198,9 @@ export default function App() {
       setVideoPath(path);
       setPoints([]);
       setBoxes([]);
+      setPromptEvents([]);
       setPromptCount(0);
+      setActiveObjectId(null);
       setHasMasks(false);
       setFrameIdx(0);
       setMaskVersion(0);
@@ -231,14 +240,20 @@ export default function App() {
       if (status !== "ready" && status !== "done") return;
       setPoints((prev) => [...prev, { x, y, label }]);
       try {
-        await addPoints(frameIdx, [[x, y]], [label]);
+        const resp = await addPoints(frameIdx, [[x, y]], [label], activeObjectId ?? undefined);
+        const objId = resp.obj_id;
+        if (activeObjectId === null) setActiveObjectId(objId);
+        setPromptEvents((prev) => [
+          ...prev,
+          { type: "point", frameIdx, x, y, label, objId },
+        ]);
         setPromptCount((c) => c + 1);
         setMaskVersion((v) => v + 1);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [status, frameIdx]
+    [status, frameIdx, activeObjectId]
   );
 
   const handleBoxDraw = useCallback(
@@ -246,15 +261,85 @@ export default function App() {
       if (status !== "ready" && status !== "done") return;
       setBoxes((prev) => [...prev, box]);
       try {
-        await addBox(frameIdx, [box.x1, box.y1, box.x2, box.y2]);
+        const resp = await addBox(
+          frameIdx,
+          [box.x1, box.y1, box.x2, box.y2],
+          activeObjectId ?? undefined
+        );
+        const objId = resp.obj_id;
+        if (activeObjectId === null) setActiveObjectId(objId);
+        setPromptEvents((prev) => [
+          ...prev,
+          { type: "box", frameIdx, x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2, objId },
+        ]);
         setPromptCount((c) => c + 1);
         setMaskVersion((v) => v + 1);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [status, frameIdx]
+    [status, frameIdx, activeObjectId]
   );
+
+  const handleStartNewObject = useCallback(() => {
+    setActiveObjectId(null);
+  }, []);
+
+  const replayPromptEvents = useCallback(async (events: PromptEvent[]) => {
+    await clearPrompts();
+    for (const ev of events) {
+      if (ev.type === "point") {
+        await addPoints(ev.frameIdx, [[ev.x, ev.y]], [ev.label], ev.objId);
+      } else {
+        await addBox(ev.frameIdx, [ev.x1, ev.y1, ev.x2, ev.y2], ev.objId);
+      }
+    }
+  }, []);
+
+  const handleUndoLastPoint = useCallback(async () => {
+    if (status === "loading" || status === "segmenting" || promptEvents.length === 0) return;
+    const lastPointIdx = [...promptEvents]
+      .map((ev, idx) => ({ ev, idx }))
+      .reverse()
+      .find(({ ev }) => ev.type === "point")?.idx;
+    if (lastPointIdx === undefined) return;
+
+    const nextEvents = promptEvents.filter((_, idx) => idx !== lastPointIdx);
+    try {
+      setError(null);
+      await replayPromptEvents(nextEvents);
+
+      setPromptEvents(nextEvents);
+      setPoints(
+        nextEvents
+          .filter((ev): ev is Extract<PromptEvent, { type: "point" }> => ev.type === "point")
+          .map((ev) => ({ x: ev.x, y: ev.y, label: ev.label }))
+      );
+      setBoxes(
+        nextEvents
+          .filter((ev): ev is Extract<PromptEvent, { type: "box" }> => ev.type === "box")
+          .map((ev) => ({ x1: ev.x1, y1: ev.y1, x2: ev.x2, y2: ev.y2 }))
+      );
+      setPromptCount(nextEvents.length);
+      setActiveObjectId(nextEvents.length > 0 ? nextEvents[nextEvents.length - 1].objId : null);
+      setHasMasks(false);
+      setMaskVersion((v) => v + 1);
+      setStatus("ready");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [status, promptEvents, replayPromptEvents]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+      if ((e.target as HTMLElement | null)?.tagName === "INPUT") return;
+      e.preventDefault();
+      void handleUndoLastPoint();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndoLastPoint]);
 
   const handleSegment = useCallback(() => {
     setStatus("segmenting");
@@ -327,11 +412,16 @@ export default function App() {
   const handleReset = useCallback(() => {
     setPoints([]);
     setBoxes([]);
+    setPromptEvents([]);
     setPromptCount(0);
+    setActiveObjectId(null);
     setHasMasks(false);
     setMaskVersion(0);
     setProgress(0);
-    setStatus("ready");
+    setVideoInfo(null);
+    setVideoPath(null);
+    setFrameIdx(0);
+    setStatus("idle");
     setError(null);
   }, []);
 
@@ -413,6 +503,8 @@ export default function App() {
           hasVideo={videoInfo !== null}
           hasMasks={hasMasks}
           promptCount={promptCount}
+          activeObjectId={activeObjectId}
+          onStartNewObject={handleStartNewObject}
           modelDownloaded={modelDownloaded}
           modelCachePath={hfCacheDir}
           resolveConnected={resolveConnected}

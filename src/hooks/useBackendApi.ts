@@ -112,6 +112,12 @@ export async function addBox(
   });
 }
 
+export async function clearPrompts(): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>("/clear-prompts", {
+    method: "POST",
+  });
+}
+
 export function runSegmentation(
   onEvent: (event: SegmentEvent) => void,
   onError: (error: string) => void
