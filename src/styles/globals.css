@@ -1,0 +1,206 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "SF Fallback";
+  src: local("-apple-system"), local("BlinkMacSystemFont"), local("Helvetica Neue");
+}
+
+:root {
+  --bg-deep: #161618;
+  --bg-surface: #1c1c1e;
+  --bg-elevated: #2c2c2e;
+  --glass-bg: rgba(44, 44, 46, 0.55);
+  --glass-border: rgba(255, 255, 255, 0.06);
+  --glass-border-hover: rgba(255, 255, 255, 0.1);
+  --text-primary: #e5e5ea;
+  --text-secondary: #8e8e93;
+  --text-tertiary: #636366;
+  --accent: #64d2ff;
+  --accent-dim: rgba(100, 210, 255, 0.15);
+  --accent-glow: rgba(100, 210, 255, 0.08);
+  --tint-blue: #0a84ff;
+  --positive: #30d158;
+  --negative: #ff453a;
+  --separator: rgba(255, 255, 255, 0.04);
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  overflow: hidden;
+  background: var(--bg-deep);
+  color: var(--text-primary);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* ---- Glass surfaces ---- */
+
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(40px) saturate(1.8);
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+  border: 1px solid var(--glass-border);
+}
+
+.glass-panel {
+  background: rgba(28, 28, 30, 0.72);
+  backdrop-filter: blur(50px) saturate(1.6);
+  -webkit-backdrop-filter: blur(50px) saturate(1.6);
+  border: 1px solid var(--glass-border);
+}
+
+/* ---- Buttons ---- */
+
+.btn-glass {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  transition: all 0.18s ease;
+  color: var(--text-secondary);
+}
+.btn-glass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+.btn-glass:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.btn-accent {
+  background: var(--tint-blue);
+  border: none;
+  border-radius: 10px;
+  color: #fff;
+  font-weight: 500;
+  transition: all 0.18s ease;
+  box-shadow: 0 2px 12px rgba(10, 132, 255, 0.2);
+}
+.btn-accent:hover:not(:disabled) {
+  background: #409cff;
+  box-shadow: 0 4px 20px rgba(10, 132, 255, 0.35);
+}
+.btn-accent:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.btn-teal {
+  background: linear-gradient(135deg, #30d158, #25a244);
+  border: none;
+  border-radius: 10px;
+  color: #fff;
+  font-weight: 500;
+  transition: all 0.18s ease;
+  box-shadow: 0 2px 12px rgba(48, 209, 88, 0.15);
+}
+.btn-teal:hover:not(:disabled) {
+  box-shadow: 0 4px 20px rgba(48, 209, 88, 0.3);
+}
+.btn-teal:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.btn-danger {
+  background: rgba(255, 69, 58, 0.12);
+  border: 1px solid rgba(255, 69, 58, 0.2);
+  border-radius: 10px;
+  color: #ff453a;
+  font-weight: 500;
+  transition: all 0.18s ease;
+}
+.btn-danger:hover:not(:disabled) {
+  background: rgba(255, 69, 58, 0.2);
+  border-color: rgba(255, 69, 58, 0.35);
+}
+
+/* ---- Range slider (Apple style) ---- */
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.15);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.25),
+    0 0 1px rgba(0, 0, 0, 0.15);
+  margin-top: -7px;
+  transition: box-shadow 0.15s ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  box-shadow:
+    0 1px 5px rgba(0, 0, 0, 0.35),
+    0 0 0 4px rgba(100, 210, 255, 0.1);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.15);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+/* ---- Divider ---- */
+
+.divider {
+  height: 1px;
+  background: var(--separator);
+}
+
+/* ---- Spinner ---- */
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.spinner {
+  animation: spin 0.7s linear infinite;
+}
